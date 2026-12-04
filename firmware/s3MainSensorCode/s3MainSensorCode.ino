@@ -7,7 +7,7 @@
 #include <StationCloud.h>
 
 // --- PIN DEFINITIONS (ESP32-WROOM) ---
-#define DHTPIN 32
+#define DHTPIN 33                     // DHT11 on safe GPIO 33
 #define DHTTYPE DHT11
 const int SENSOR_PIN_OBSTACLE = 4;  // T447 IR obstacle sensor
 const int SENSOR_PIN_FLOW     = 19; // YF-S401 Flow sensor yellow wire
@@ -21,6 +21,7 @@ WebServer server(80);
 // --- CLIMATE STATE ---
 float airHumidity = NAN;
 float airTemp = NAN;
+bool dhtHealthy = false;            // 🌡️ Tracks local physical sensor health
 
 // --- OBSTACLE & SESSION STATE ---
 bool obstaclePresent = false;
@@ -118,17 +119,21 @@ void handleRoot() {
   String statusText = obstaclePresent ? "BOTTLE PRESENT (Filling)" : "CLEAR (Standby)";
   String camStatusText = cameraHealthy ? "<span style='color:#28a745;'>ONLINE</span>" : "<span style='color:#dc3545;'>OFFLINE</span>";
   String awsStatusText = cloudConnected() ? "<span style='color:#28a745;'>CONNECTED</span>" : "<span style='color:#ffc107;'>BUFFERING (" + String(cloudBuffered()) + ")</span>";
+  
+  // 🌡️ Display active warning colors for local DHT11 status card
+  String dhtStatusText = dhtHealthy ? "<span style='color:#28a745;'>ONLINE</span>" : "<span style='color:#dc3545;'>OFFLINE (CHECK WIRE)</span>";
 
   String html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
                 "<style>body{font-family:sans-serif;text-align:center;background:#111;color:#eee;padding:20px;}"
-                "img{width:320px;max-width:100%;border-radius:8px;border:2px solid #444;margin:10px 0;}"
+                "img{width:280px;height:280px;object-fit:cover;border-radius:8px;border:2px solid #444;margin:10px 0;}"
                 ".status-card{background:#222;padding:12px 16px;border-radius:8px;margin:8px;border:1px solid #333;min-width:130px;}"
                 "button{padding:10px 18px;font-size:16px;border-radius:6px;cursor:pointer;background:#007bff;color:white;border:none;margin:5px;}</style></head><body>"
                 "<h2>Smart Water Dispenser (WROOM + AWS IoT)</h2>"
                 "<p>AWS Cloud: <b>" + awsStatusText + "</b> | Camera: <b>" + camStatusText + "</b></p>"
+                "<p>Climate Sensor: <b>" + dhtStatusText + "</b></p>" // New dynamic health card
                 "<div style='display:flex; justify-content:center; flex-wrap:wrap;'>"
-                  "<div class='status-card'>Humidity<br><b style='font-size:22px; color:#00d2fc;'>" + (isnan(airHumidity) ? "--" : String(airHumidity, 1) + "%") + "</b></div>"
-                  "<div class='status-card'>Temperature<br><b style='font-size:22px; color:#ff7b00;'>" + (isnan(airTemp) ? "--" : String(airTemp, 1) + "&deg;C") + "</b></div>"
+                  "<div class='status-card'>Humidity<br><b style='font-size:22px; color:#00d2fc;'>" + (isnan(airHumidity) ? "N/A" : String(airHumidity, 1) + "%") + "</b></div>"
+                  "<div class='status-card'>Temperature<br><b style='font-size:22px; color:#ff7b00;'>" + (isnan(airTemp) ? "N/A" : String(airTemp, 1) + "&deg;C") + "</b></div>"
                   "<div class='status-card'>Flow Rate<br><b style='font-size:22px; color:#00ff88;'>" + String(flowRateLmin, 2) + " L/min</b></div>"
                   "<div class='status-card'>Dispensed<br><b style='font-size:22px; color:#ffc107;'>" + String(totalWaterML, 1) + " mL</b></div>"
                   "<div class='status-card'>Bottle Mass<br><b style='font-size:22px; color:#e83e8c;'>" + String(currentMassGrams, 1) + " g</b></div>"
@@ -182,7 +187,7 @@ void setup() {
   latestBottleJpg = (uint8_t*)malloc(MAX_JPG);
 
   // Initialize sensors
-  dht.begin(15);
+  dht.begin(DHTPIN);
   pinMode(SENSOR_PIN_OBSTACLE, INPUT_PULLUP);
   pinMode(SENSOR_PIN_FLOW, INPUT_PULLUP);
   attachInterrupt(digitalPinToInterrupt(SENSOR_PIN_FLOW), handleFlowInterrupt, FALLING);
@@ -198,17 +203,26 @@ void setup() {
     Serial.println("[SCALE WARN] HX711 not detected yet (check GPIO 25/26 wiring).");
   }
 
-  // --- START WIFI, CLOCK & AWS IOT CORE (via StationCloud) ---
+  // --- START WIFI, CLOCK & AWS IOT CORE ---
   Serial.println("[CLOUD] Starting Wi-Fi, SNTP, and AWS IoT Core...");
-  cloudBegin(THINGNAME, WIFI_SSID, WIFI_PASSWORD, AWS_IOT_ENDPOINT,
+  cloudBegin("AWS01", WIFI_SSID, WIFI_PASSWORD, AWS_IOT_ENDPOINT,
              AWS_CERT_CA, AWS_CERT_CRT, AWS_CERT_PRIVATE);
 
   Serial.print("OPEN DASHBOARD IN BROWSER: http://");
   Serial.println(WiFi.localIP());
 
-  // --- CAMERA DIAGNOSTIC CHECK ---
+  // --- INITIAL SENSOR DIAGNOSTIC CHECKS ---
   cameraHealthy = checkCameraStatus();
-  cloudFaultIf("CAM_FAULT", !cameraHealthy);
+  cloudFaultIf("CAM_FAULT", !cameraHealthy, 5);
+
+  // Initial read to verify DHT11 health
+  float testH = dht.readHumidity();
+  float testT = dht.readTemperature();
+  dhtHealthy = (!isnan(testH) && !isnan(testT));
+  cloudFaultIf("SHT_FAULT", !dhtHealthy); // Syncs DHT fault state to AWS immediately!
+  if (!dhtHealthy) {
+    Serial.println("[WARN] DHT11 failed initial handshake! Check GPIO 33 data connection.");
+  }
 
   server.on("/", handleRoot);
   server.on("/latest.jpg", handleLatestJpg);
@@ -262,8 +276,10 @@ void loop() {
     if (scale.is_ready()) {
       currentMassRaw = scale.read();
       currentMassGrams = scale.get_units(1);
-      cloudSetMass(currentMassGrams, currentMassRaw);
     }
+    
+    // ⚖️ Send cumulative bottleCount inside the mass raw data structure so it streams every second!
+    cloudSetMass(currentMassGrams, bottleCount); 
 
     if (deltaPulses > 0) {
       Serial.printf("[FLOW] Rate: %.2f L/min | Total: %.1f mL | Mass: %.1f g\n",
@@ -271,13 +287,33 @@ void loop() {
     }
   }
 
-  // 3. Climate (DHT11) update every 2.5 seconds
+  // 3. Climate (DHT11) update every 2.5 seconds with active health monitoring
   static unsigned long lastDHTRead = 0;
   if (now - lastDHTRead > 2500) {
     lastDHTRead = now;
-    airHumidity = dht.readHumidity();
-    airTemp = dht.readTemperature();
-    cloudSetClimate(airTemp, airHumidity); // NAN is automatically handled as null + SHT_FAULT
+    
+    float h = dht.readHumidity();
+    float t = dht.readTemperature();
+
+    // Check if the readings are numeric or returning error states
+    if (isnan(h) || isnan(t)) {
+      if (dhtHealthy) { // State changed from working to broken!
+        dhtHealthy = false;
+        Serial.println("[WARN] DHT11 reading failed! Sensor offline.");
+        cloudFaultIf("SHT_FAULT", true, 5); // Flag failure status on AWS
+      }
+      airHumidity = NAN;
+      airTemp = NAN;
+    } else {
+      if (!dhtHealthy) { // State recovered back to working!
+        dhtHealthy = true;
+        Serial.println("[HEALTHY] DHT11 is back online!");
+        cloudFaultIf("SHT_FAULT", false, 5); // Clear fault status on AWS
+      }
+      airHumidity = h;
+      airTemp = t;
+      cloudSetClimate(airTemp, airHumidity); // Forward fresh climate data to AWS
+    }
   }
 
   // 4. Serial Monitor manual commands ('c' = photo, 't' = tare scale, 'r' = reset flow)
@@ -285,7 +321,7 @@ void loop() {
     char key = Serial.read();
     if (key == 'c' || key == 'C') {
       cameraHealthy = checkCameraStatus();
-      cloudFaultIf("CAM_FAULT", !cameraHealthy);
+      cloudFaultIf("CAM_FAULT", !cameraHealthy, 5);
       if (cameraHealthy) requestPhotoFromCam(latestBottleJpg, &latestBottleLen);
     } else if (key == 't' || key == 'T') {
       if (scale.is_ready()) {
