@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import {forward} from './forward.mjs';
 const configPath=process.argv[2]||'/etc/embedded-backend/iot/bridge.json';
 const cfg=JSON.parse(fs.readFileSync(configPath,'utf8'));
+const bridgeKey=process.env.BRIDGE_API_KEY;
+if(!/^[A-Za-z0-9_-]{43,128}$/.test(bridgeKey||''))throw new Error('Configure BRIDGE_API_KEY before starting the bridge');
 if(!/^[a-z0-9-]+-ats\.iot\.ap-southeast-2\.amazonaws\.com$/.test(cfg.endpoint))throw new Error('Expected Sydney AWS IoT Data-ATS endpoint, without protocol or path');
 const topic='water/demo/telemetry';
 const {default:mqtt}=await import('mqtt');
@@ -36,7 +38,7 @@ async function drain(){
     while(queue.length){
       const bytes=queue.shift();
       try{
-        const result=await forward(bytes,{apiBase:cfg.api_base||'https://api.embed-project.thiraphatpp.com',seen});
+        const result=await forward(bytes,{apiBase:cfg.api_base||'https://api.embed-project.thiraphatpp.com',bridgeKey,seen});
         if(result.skipped)console.log('[bridge] SKIP seen identity (session-only cache)');
         else console.log(`[bridge] DB SAVED + READ BACK device=${result.device_id} sample=${result.sample_id} received=${result.received_at}`);
       }catch(error){console.error('[bridge] NOT CONFIRMED:',error.message,'No automatic HTTP retry.');}

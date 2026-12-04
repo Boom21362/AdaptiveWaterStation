@@ -8,6 +8,7 @@ Type=simple
 User=embedded-backend
 Group=embedded-backend
 WorkingDirectory=/opt/embedded-mqtt-bridge
+EnvironmentFile=/etc/embedded-backend/bridge-auth.env
 ExecStart=/usr/local/bin/node /opt/embedded-mqtt-bridge/bridge.mjs
 Restart=on-failure
 RestartSec=10
