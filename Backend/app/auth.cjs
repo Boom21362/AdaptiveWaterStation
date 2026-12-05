@@ -1,10 +1,8 @@
 'use strict';
-const {createHash, createHmac, randomBytes, randomInt, randomUUID, scrypt, timingSafeEqual} = require('node:crypto');
-const {promisify} = require('node:util');
+const {createHash, randomUUID, timingSafeEqual} = require('node:crypto');
 const jwt = require('jsonwebtoken');
+const {passwordMatches, validPassword} = require('./password.cjs');
 
-const deriveKey = promisify(scrypt);
-const scryptOptions = {N: 32768, r: 8, p: 3, maxmem: 64 * 1024 * 1024};
 const issuer = 'adaptive-water-station';
 const audience = 'station-admin';
 const sessionSeconds = 3600;
@@ -12,22 +10,6 @@ const dummyPasswordHash = `${'00'.repeat(16)}:${'00'.repeat(64)}`;
 const digest = text => createHash('sha256').update(text).digest('hex');
 const bearer = req => /^Bearer ([A-Za-z0-9_.-]{1,2048})$/i.exec(req.headers.authorization || '')?.[1];
 const profile = row => ({id: row.admin_id, email: row.email, role: 'admin'});
-
-async function passwordHash(password) {
-  const salt = randomBytes(16);
-  const hash = await deriveKey(password, salt, 64, scryptOptions);
-  return `${salt.toString('hex')}:${hash.toString('hex')}`;
-}
-
-async function passwordMatches(password, stored) {
-  const [salt, hash] = stored.split(':');
-  const received = await deriveKey(password, Buffer.from(salt, 'hex'), 64, scryptOptions);
-  return timingSafeEqual(received, Buffer.from(hash, 'hex'));
-}
-
-function validPassword(value, minimum) {
-  return typeof value === 'string' && value.length >= minimum && Buffer.byteLength(value) <= 256;
-}
 
 // A bounded, per-process limiter. Nginx replaces X-Real-IP on this loopback-only service.
 function rateLimiter() {
@@ -51,10 +33,9 @@ function rateLimiter() {
   };
 }
 
-module.exports = function createAuth(pool, json, {jwtSecret, otpSecret, bridgeKey, sendMail}) {
+module.exports = function createAuth(pool, json, {jwtSecret, bridgeKey, sendMail}) {
   const allow = rateLimiter();
   const bridgeDigest = Buffer.from(digest(bridgeKey), 'hex');
-  const otpHash = (email, code) => createHmac('sha256', otpSecret).update(`${email}\n${code}`).digest('hex');
 
   async function authenticate(req) {
     const token = bearer(req);
@@ -69,7 +50,7 @@ module.exports = function createAuth(pool, json, {jwtSecret, otpSecret, bridgeKe
     const tokenHash = digest(token);
     const {rows} = await pool.query(`SELECT a.admin_id, a.email FROM dashboard_admin_session s
       JOIN dashboard_admin a USING (admin_id) WHERE s.token_hash=$1 AND a.admin_id=$2
-      AND s.expires_at > now() AND a.enabled AND a.verified_at IS NOT NULL`, [tokenHash, claims.sub]);
+      AND s.expires_at > now() AND a.enabled`, [tokenHash, claims.sub]);
     return rows[0] ? {...profile(rows[0]), tokenHash} : null;
   }
 
@@ -78,60 +59,10 @@ module.exports = function createAuth(pool, json, {jwtSecret, otpSecret, bridgeKe
     return Boolean(token && timingSafeEqual(bridgeDigest, Buffer.from(digest(token), 'hex')));
   }
 
-  async function sendNotice(email, subject, message) {
-    try {
-      await sendMail(email, subject, message);
-      return true;
-    } catch (error) {
-      console.error('Admin email delivery failed', error?.responseCode || error?.code || 'SMTP_ERROR');
-      return false;
-    }
-  }
-
-  async function requestOtp(email, res) {
-    const number = randomInt(1_000_000);
-    const codes = [number, (number + randomInt(1, 1_000_000)) % 1_000_000]
-      .map(value => String(value).padStart(6, '0'));
-    const hashes = codes.map(code => otpHash(email, code));
-    const {rows} = await pool.query(`UPDATE dashboard_admin SET otp_hash=CASE WHEN otp_hash=$2 THEN $3 ELSE $2 END,
-      otp_expires_at=now() + interval '10 minutes', otp_resend_at=now() + interval '60 seconds', otp_attempts=0
-      WHERE email=$1 AND enabled AND verified_at IS NULL AND (otp_resend_at IS NULL OR otp_resend_at <= now())
-      RETURNING admin_id, otp_hash`, [email, ...hashes]);
-    const challenge = rows[0];
-    if (challenge) {
-      const code = codes[hashes.indexOf(challenge.otp_hash)];
-      const sent = await sendNotice(email, 'AdaptiveWaterStation | ยืนยันอีเมล', `รหัสยืนยันของคุณคือ ${code} ใช้ได้ 10 นาที`);
-      if (!sent) {
-        await pool.query(`UPDATE dashboard_admin SET otp_expires_at=NULL
-          WHERE admin_id=$1 AND otp_hash=$2`, [challenge.admin_id, challenge.otp_hash]);
-      }
-    }
-    json(res, 202, {message: 'otp_requested_if_eligible'});
-  }
-
-  async function verifyOtp(input, email, res) {
-    if (typeof input.otp !== 'string' || !/^\d{6}$/.test(input.otp) || !validPassword(input.password, 12)) {
-      return json(res, 400, {error: 'invalid_otp_or_password'});
-    }
-    const hash = await passwordHash(input.password);
-    const {rows} = await pool.query(`UPDATE dashboard_admin SET
-      password_hash=CASE WHEN otp_hash=$2 THEN $3 ELSE NULL END,
-      verified_at=CASE WHEN otp_hash=$2 THEN now() ELSE NULL END,
-      otp_attempts=CASE WHEN otp_hash=$2 THEN 0 ELSE otp_attempts+1 END,
-      otp_expires_at=CASE WHEN otp_hash=$2 THEN NULL ELSE otp_expires_at END,
-      otp_resend_at=CASE WHEN otp_hash=$2 THEN NULL ELSE otp_resend_at END,
-      otp_hash=CASE WHEN otp_hash=$2 THEN NULL ELSE otp_hash END
-      WHERE email=$1 AND enabled AND verified_at IS NULL AND otp_expires_at > now() AND otp_attempts < 5
-      RETURNING verified_at`, [email, otpHash(email, input.otp), hash]);
-    if (!rows[0]?.verified_at) return json(res, 400, {error: 'invalid_or_expired_otp'});
-    await sendNotice(email, 'AdaptiveWaterStation | เปิดใช้งานบัญชีแล้ว', 'ยืนยันอีเมลสำเร็จ คุณเข้าสู่ระบบผู้ดูแลสถานีได้แล้ว');
-    json(res, 200, {verified: true});
-  }
-
   async function login(input, email, res) {
     if (!validPassword(input.password, 1)) return json(res, 400, {error: 'invalid_email_or_password'});
     const {rows} = await pool.query(`SELECT admin_id, email, password_hash FROM dashboard_admin
-      WHERE email=$1 AND enabled AND verified_at IS NOT NULL`, [email]);
+      WHERE email=$1 AND enabled`, [email]);
     const admin = rows[0];
     const matches = await passwordMatches(input.password, admin?.password_hash || dummyPasswordHash);
     if (!admin || !matches) return json(res, 401, {error: 'invalid_credentials'});
@@ -143,8 +74,12 @@ module.exports = function createAuth(pool, json, {jwtSecret, otpSecret, bridgeKe
       WHERE admin_id=$2 AND enabled AND password_hash=$4 RETURNING admin_id`,
     [digest(token), admin.admin_id, jwt.decode(token).exp, admin.password_hash]);
     if (!inserted.rows.length) return json(res, 401, {error: 'invalid_credentials'});
-    await sendNotice(email, 'AdaptiveWaterStation | มีการเข้าสู่ระบบ', `บัญชีผู้ดูแลของคุณเข้าสู่ระบบเมื่อ ${new Date().toISOString()}`);
     json(res, 200, {token, expires_in: sessionSeconds, admin: profile(admin)});
+    try {
+      await sendMail(email, 'AdaptiveWaterStation | New sign-in', `Your administrator account was used to sign in at ${new Date().toISOString()}.`);
+    } catch (error) {
+      console.error('Admin email delivery failed', error?.responseCode || error?.code || 'SMTP_ERROR');
+    }
   }
 
   async function handle(req, res, path, readBody) {
@@ -161,7 +96,7 @@ module.exports = function createAuth(pool, json, {jwtSecret, otpSecret, bridgeKe
       await pool.query('DELETE FROM dashboard_admin_session WHERE token_hash=$1', [admin.tokenHash]);
       return json(res, 200, {logged_out: true});
     }
-    if (!['register', 'resend-otp', 'verify-otp', 'login'].includes(action)) return json(res, 404, {error: 'not_found'});
+    if (action !== 'login') return json(res, 404, {error: 'not_found'});
     if (req.method !== 'POST') {
       res.setHeader('Allow', 'POST');
       return json(res, 405, {error: 'method_not_allowed'});
@@ -176,10 +111,8 @@ module.exports = function createAuth(pool, json, {jwtSecret, otpSecret, bridgeKe
     if (email.length > 254 || !/^[\w.!#$%&'*+\/=?^`{|}~-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(email)) {
       return json(res, 400, {error: 'invalid_email'});
     }
-    if (!allow(`${action}:${email}`, action === 'login' ? 10 : 15)) return json(res, 429, {error: 'too_many_requests'});
-    if (action === 'login') return login(input, email, res);
-    if (action === 'verify-otp') return verifyOtp(input, email, res);
-    return requestOtp(email, res);
+    if (!allow(`email:${email}`, 10)) return json(res, 429, {error: 'too_many_requests'});
+    return login(input, email, res);
   }
 
   return {authenticate, handle, isBridge};

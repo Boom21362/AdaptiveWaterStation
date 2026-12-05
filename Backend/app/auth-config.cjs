@@ -2,10 +2,9 @@
 const nodemailer = require('nodemailer');
 
 module.exports = function authConfig(env) {
-  const {JWT_SECRET, OTP_SECRET, BRIDGE_API_KEY, EMAIL_USER, EMAIL_PASS, EMAIL_FROM} = env;
-  const secrets = [JWT_SECRET, OTP_SECRET, BRIDGE_API_KEY];
-  if (secrets.some(secret => !/^[A-Za-z0-9_-]{43,128}$/.test(secret || '')) || new Set(secrets).size !== 3) {
-    throw new Error('Configure three distinct random JWT_SECRET, OTP_SECRET and BRIDGE_API_KEY values');
+  const {JWT_SECRET, BRIDGE_API_KEY, EMAIL_USER, EMAIL_PASS, EMAIL_FROM} = env;
+  if ([JWT_SECRET, BRIDGE_API_KEY].some(secret => !/^[A-Za-z0-9_-]{43,128}$/.test(secret || '')) || JWT_SECRET === BRIDGE_API_KEY) {
+    throw new Error('Configure distinct random JWT_SECRET and BRIDGE_API_KEY values');
   }
   if (!EMAIL_USER || !EMAIL_PASS || EMAIL_FROM?.toLowerCase() !== EMAIL_USER.toLowerCase()) {
     throw new Error('Configure EMAIL_USER, EMAIL_PASS and matching EMAIL_FROM');
@@ -16,7 +15,7 @@ module.exports = function authConfig(env) {
     auth: {user: EMAIL_USER, pass: EMAIL_PASS}
   });
   return {
-    jwtSecret: JWT_SECRET, otpSecret: OTP_SECRET, bridgeKey: BRIDGE_API_KEY,
+    jwtSecret: JWT_SECRET, bridgeKey: BRIDGE_API_KEY,
     sendMail: (to, subject, message) => transport.sendMail({from: EMAIL_FROM, to, subject, text: message})
   };
 };

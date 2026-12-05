@@ -1,68 +1,51 @@
 <!doctype html>
-<html lang="th">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AdaptiveWaterStation · ผู้ดูแลสถานี</title>
+  <title>AdaptiveWaterStation · Station administration</title>
   <link rel="stylesheet" href="/admin/dashboard.css">
   <script src="/admin/dashboard.js" defer></script>
 </head>
 <body>
   <main>
-    <header class="topbar"><strong>AdaptiveWaterStation</strong><span>ผู้ดูแลสถานี</span></header>
+    <header class="topbar"><strong>AdaptiveWaterStation</strong><span>Station administration</span></header>
     <section id="auth-panel" class="panel auth-panel" aria-labelledby="auth-title">
-      <div class="tabs" aria-label="บัญชีผู้ดูแล">
-        <button id="show-login" type="button" aria-pressed="true">เข้าสู่ระบบ</button>
-        <button id="show-activation" type="button" aria-pressed="false">เปิดใช้บัญชี</button>
-      </div>
-      <h1 id="auth-title">เข้าสู่ระบบ</h1>
+      <h1 id="auth-title">Sign in</h1>
       <form id="login" method="post" action="/api/auth/login">
-        <label>อีเมล<input name="email" type="email" autocomplete="username" maxlength="254" required></label>
-        <label>รหัสผ่าน<input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
-        <button type="submit">เข้าสู่ Dashboard</button>
+        <label>Email<input name="email" type="email" autocomplete="username" maxlength="254" required></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+        <button type="submit">Sign in to dashboard</button>
       </form>
-      <div id="activation" hidden>
-        <p>ใช้อีเมลที่ได้รับเชิญเป็นผู้ดูแลเพื่อขอรหัสยืนยัน</p>
-        <form id="otp-request" method="post" action="/api/auth/register">
-          <label>อีเมล<input name="email" type="email" autocomplete="username" maxlength="254" required></label>
-          <button type="submit">ส่ง OTP</button>
-          <button id="resend" class="secondary" type="button" hidden>ขอรหัสใหม่</button>
-        </form>
-        <form id="otp-verify" method="post" action="/api/auth/verify-otp" hidden>
-          <label>OTP 6 หลัก<input name="otp" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
-          <label>ตั้งรหัสผ่านอย่างน้อย 12 ตัวอักษร<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
-          <button type="submit">ยืนยันและเปิดใช้บัญชี</button>
-        </form>
-      </div>
       <p id="auth-status" class="status" role="status"></p>
     </section>
     <section id="dashboard" aria-labelledby="dashboard-title" hidden>
       <div class="section-header">
-        <div><h1 id="dashboard-title">สถานีของฉัน</h1><p id="account"></p></div>
-        <button id="logout" class="secondary" type="button">ออกจากระบบ</button>
+        <div><h1 id="dashboard-title">My stations</h1><p id="account"></p></div>
+        <button id="logout" class="secondary" type="button">Sign out</button>
       </div>
       <div class="panel">
         <div class="section-header">
-          <label>เลือกสถานี<select id="stations"></select></label>
-          <button id="refresh" class="secondary" type="button">อัปเดตข้อมูล</button>
+          <label>Select station<select id="stations"></select></label>
+          <button id="refresh" class="secondary" type="button">Refresh</button>
         </div>
         <p id="dashboard-status" class="status" role="status"></p>
         <div id="station-details" hidden>
           <dl class="metrics">
-            <div><dt>สถานะเครื่อง</dt><dd id="operation"></dd></div>
-            <div><dt>น้ำคงเหลือ</dt><dd id="water"></dd></div>
-            <div><dt>รับข้อมูลล่าสุด</dt><dd id="last-seen"></dd></div>
+            <div><dt>Station status</dt><dd id="operation"></dd></div>
+            <div><dt>Water remaining</dt><dd id="water"></dd></div>
+            <div><dt>Last data received</dt><dd id="last-seen"></dd></div>
           </dl>
           <form id="station-edit" class="station-edit" method="post">
-            <label>ชื่อสถานี<input name="name" maxlength="200" required></label>
-            <label>ตำแหน่ง<input name="location" maxlength="500"></label>
-            <button type="submit">บันทึกสถานี</button>
+            <label>Station name<input name="name" maxlength="200" required></label>
+            <label>Location<input name="location" maxlength="500"></label>
+            <button type="submit">Save station</button>
           </form>
         </div>
       </div>
       <section id="telemetry" class="panel" aria-labelledby="telemetry-title" hidden>
-        <h2 id="telemetry-title">ข้อมูลล่าสุดจากอุปกรณ์</h2>
-        <p id="devices-empty" hidden>ยังไม่มีข้อมูลจากอุปกรณ์ในสถานีนี้</p>
+        <h2 id="telemetry-title">Recent telemetry</h2>
+        <p id="devices-empty" hidden>No telemetry has been received for this station yet.</p>
         <ul id="device-list"></ul>
       </section>
     </section>

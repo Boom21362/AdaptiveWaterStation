@@ -7,6 +7,7 @@ const path = require('node:path');
 const {once} = require('node:events');
 const {PGlite} = require('@electric-sql/pglite');
 const createHandler = require('../api.cjs');
+const {hashPassword} = require('../password.cjs');
 
 const adminA = 'admin-a@example.test';
 const adminB = 'admin-b@example.test';
@@ -18,21 +19,22 @@ async function apply(db, name) {
   await db.exec(await fs.readFile(path.join(__dirname, '../../database', name), 'utf8'));
 }
 
-test('invited admin activation, station isolation, bridge ingest, and database rollback', async t => {
+test('password-only admin login, station isolation, bridge ingest, and database rollback', async t => {
   const db = new PGlite();
   t.after(() => db.close());
   await apply(db, 'schema.sql');
   await apply(db, '003-admin-auth.sql');
+  await db.query('INSERT INTO dashboard_admin (email,password_hash) VALUES ($1,$3),($2,$3)',
+    [adminA, adminB, await hashPassword(password)]);
   await db.exec(`INSERT INTO dispenser (name,tank_capacity_ml) VALUES ('A only',1000),('Shared',2000),('B only',3000);
     INSERT INTO device (device_id,dispenser_id,role) VALUES ('a-device',1,'NODE'),('shared-device',2,'NODE'),('b-device',3,'NODE');
-    INSERT INTO dashboard_admin (email) VALUES ('${adminA}'),('${adminB}');
     INSERT INTO dashboard_admin_station VALUES (1,1),(1,2),(2,2),(2,3);
     INSERT INTO fill_session (dispenser_id,started_at,ended_at,volume_ml) VALUES (1,now(),now(),100),(2,now(),now(),200),(3,now(),now(),300);
     INSERT INTO tank_refill (dispenser_id,refilled_at,added_volume_ml) VALUES (1,now(),100),(2,now(),200),(3,now(),300);`);
   const mail = [];
   let smtpFailure = false;
   // In this fixture email is captured in memory, with an injectable failure.
-  const auth = {jwtSecret: 'J'.repeat(43), otpSecret: 'O'.repeat(43), bridgeKey,
+  const auth = {jwtSecret: 'J'.repeat(43), bridgeKey,
     sendMail: async (to, subject, body) => {
       if (smtpFailure) throw Object.assign(new Error('fixture SMTP failure'), {code: 'ETEST'});
       mail.push({to, subject, body});
@@ -52,50 +54,23 @@ test('invited admin activation, station isolation, bridge ingest, and database r
     assert.equal(response.status, status, `${method} ${route} ${JSON.stringify(json.error || '')}`);
     return json;
   }
-  const lastOtp = () => /\b\d{6}\b/.exec(mail.at(-1).body)[0];
   const send = (route, status, data) => request(`/api/auth/${route}`, status, {data});
 
   const preflight = await fetch(`${base}/api/auth/login`, {method: 'OPTIONS', headers: {Origin: origin}});
   assert.equal(preflight.status, 204);
   assert.match(preflight.headers.get('access-control-allow-headers'), /Authorization/);
   await request('/api/stations', 401);
-  await send('register', 202, {email: uninvited, role: 'admin'});
+  for (const retired of ['register', 'resend-otp', 'verify-otp']) {
+    await send(retired, 404, {email: uninvited, role: 'admin'});
+  }
   assert.equal(mail.length, 0);
   await send('login', 401, {email: uninvited, password});
-  await send('login', 401, {email: adminA, password});
-
-  await send('register', 202, {email: adminA.toUpperCase()});
-  const firstOtp = lastOtp();
-  await send('resend-otp', 202, {email: adminA});
-  assert.equal(mail.length, 1, 'resend cooldown must prevent another email');
-  const wrongOtp = firstOtp === '000000' ? '111111' : '000000';
-  for (let i = 0; i < 5; i++) await send('verify-otp', 400, {email: adminA, otp: wrongOtp, password});
-  await send('verify-otp', 400, {email: adminA, otp: firstOtp, password});
-  await db.exec(`UPDATE dashboard_admin SET otp_resend_at=now() - interval '1 second' WHERE admin_id=1`);
-  await send('resend-otp', 202, {email: adminA});
-  assert.equal(mail.length, 2);
-  const newOtp = lastOtp();
-  assert.notEqual(newOtp, firstOtp);
-  await send('verify-otp', 400, {email: adminA, otp: firstOtp, password});
-  await send('verify-otp', 200, {email: adminA, otp: newOtp, password});
-  await send('verify-otp', 400, {email: adminA, otp: newOtp, password});
-  assert.match(mail.at(-1).subject, /เปิดใช้งาน/);
-
-  smtpFailure = true;
-  await send('register', 202, {email: adminB});
-  assert.equal((await db.query('SELECT otp_expires_at FROM dashboard_admin WHERE admin_id=2')).rows[0].otp_expires_at, null);
-  smtpFailure = false;
-  await db.exec(`UPDATE dashboard_admin SET otp_resend_at=now() - interval '1 second' WHERE admin_id=2`);
-  await send('resend-otp', 202, {email: adminB});
-  await db.exec(`UPDATE dashboard_admin SET otp_expires_at=now() - interval '1 second' WHERE admin_id=2`);
-  await send('verify-otp', 400, {email: adminB, otp: lastOtp(), password});
-  await db.exec(`UPDATE dashboard_admin SET otp_resend_at=now() - interval '1 second' WHERE admin_id=2`);
-  await send('resend-otp', 202, {email: adminB});
-  await send('verify-otp', 200, {email: adminB, otp: lastOtp(), password});
-
   await send('login', 401, {email: adminA, password: 'wrong password'});
-  const a = (await send('login', 200, {email: adminA, password})).token;
-  assert.match(mail.at(-1).subject, /เข้าสู่ระบบ/);
+  assert.equal(mail.length, 0);
+  const a = (await send('login', 200, {email: adminA.toUpperCase(), password})).token;
+  assert.equal(mail.at(-1).subject, 'AdaptiveWaterStation | New sign-in');
+  assert(!mail.at(-1).body.includes(password));
+  assert(!mail.at(-1).body.includes(a));
   smtpFailure = true;
   const b = (await send('login', 200, {email: adminB, password})).token;
   smtpFailure = false;

@@ -4,13 +4,7 @@ CREATE TABLE dashboard_admin (
     admin_id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     email text NOT NULL UNIQUE CHECK (email = lower(btrim(email))),
     enabled boolean NOT NULL DEFAULT true,
-    password_hash text,
-    verified_at timestamptz,
-    otp_hash text,
-    otp_expires_at timestamptz,
-    otp_resend_at timestamptz,
-    otp_attempts integer NOT NULL DEFAULT 0 CHECK (otp_attempts BETWEEN 0 AND 5),
-    CHECK ((password_hash IS NULL) = (verified_at IS NULL))
+    password_hash text NOT NULL CHECK (password_hash ~ '^[0-9a-f]{32}:[0-9a-f]{128}$')
 );
 
 CREATE TABLE dashboard_admin_station (

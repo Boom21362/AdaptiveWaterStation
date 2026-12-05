@@ -2,37 +2,24 @@
 
 const byId = id => document.getElementById(id);
 const login = byId('login');
-const otpRequest = byId('otp-request');
-const otpVerify = byId('otp-verify');
 const stationEdit = byId('station-edit');
 const stations = byId('stations');
 const authStatus = byId('auth-status');
 const dashboardStatus = byId('dashboard-status');
-const date = new Intl.DateTimeFormat('th-TH', {dateStyle: 'short', timeStyle: 'medium', timeZone: 'Asia/Bangkok'});
-const number = new Intl.NumberFormat('th-TH');
+const date = new Intl.DateTimeFormat('en-GB', {dateStyle: 'short', timeStyle: 'medium', timeZone: 'Asia/Bangkok'});
+const number = new Intl.NumberFormat('en-GB');
 const errors = {
-  invalid_credentials: 'อีเมลหรือรหัสผ่านไม่ถูกต้อง หรือบัญชียังไม่เปิดใช้งาน',
-  invalid_otp_or_password: 'ตรวจรหัส OTP และใช้รหัสผ่านอย่างน้อย 12 ตัวอักษร (ไม่เกิน 256 ไบต์)',
-  invalid_or_expired_otp: 'OTP ไม่ถูกต้อง หมดอายุ หรือใช้ครบจำนวนครั้งแล้ว ลองขอรหัสใหม่',
-  invalid_email: 'ตรวจรูปแบบอีเมลอีกครั้ง',
-  too_many_requests: 'ส่งคำขอถี่เกินไป โปรดลองใหม่ภายหลัง',
-  station_not_found: 'ไม่พบสถานีหรือคุณไม่มีสิทธิ์เข้าถึงแล้ว',
-  only_name_and_location_can_be_updated: 'กรุณาตรวจชื่อและตำแหน่งสถานี'
+  invalid_credentials: 'The email or password is incorrect.',
+  invalid_email_or_password: 'Enter a valid email and password.',
+  invalid_email: 'Enter a valid email address.',
+  too_many_requests: 'Too many requests. Try again later.',
+  station_not_found: 'This station was not found or you no longer have access.',
+  only_name_and_location_can_be_updated: 'Check the station name and location.'
 };
 
 let session;
 let activeRefresh;
 let stationList = [];
-
-function showAuth(mode) {
-  const signingIn = mode === 'login';
-  login.hidden = !signingIn;
-  byId('activation').hidden = signingIn;
-  byId('auth-title').textContent = signingIn ? 'เข้าสู่ระบบ' : 'เปิดใช้บัญชีผู้ดูแล';
-  byId('show-login').setAttribute('aria-pressed', String(signingIn));
-  byId('show-activation').setAttribute('aria-pressed', String(!signingIn));
-  authStatus.textContent = '';
-}
 
 function clearStation() {
   byId('station-details').hidden = true;
@@ -52,7 +39,6 @@ function endSession(message) {
   byId('dashboard').hidden = true;
   byId('auth-panel').hidden = false;
   byId('refresh').disabled = false;
-  showAuth('login');
   authStatus.textContent = message;
 }
 
@@ -61,9 +47,9 @@ async function api(path, {method = 'GET', data, auth, signal} = {}) {
   if (auth) headers.Authorization = `Bearer ${auth}`;
   if (data) headers['Content-Type'] = 'application/json';
   const response = await fetch(path, {method, signal, headers, body: data && JSON.stringify(data), cache: 'no-store'});
-  if (auth && response.status === 401 && session === auth) endSession('เซสชันสิ้นสุดแล้ว กรุณาเข้าสู่ระบบอีกครั้ง');
+  if (auth && response.status === 401 && session === auth) endSession('Your session has ended. Sign in again.');
   const value = await response.json();
-  if (!response.ok) throw new Error(errors[value.error] || 'ดำเนินการไม่สำเร็จ กรุณาลองใหม่');
+  if (!response.ok) throw new Error(errors[value.error] || 'Something went wrong. Try again.');
   return value;
 }
 
@@ -84,38 +70,6 @@ function runForm(form, status, action) {
     }
   });
 }
-
-async function requestOtp(action) {
-  await api(`/api/auth/${action}`, {method: 'POST', data: {email: otpRequest.elements.email.value}});
-  otpVerify.hidden = false;
-  byId('resend').hidden = false;
-  authStatus.textContent = 'หากอีเมลนี้ได้รับเชิญ ให้ตรวจกล่องจดหมายเพื่อดู OTP รหัสใช้ได้ 10 นาที และขอใหม่ได้หลัง 1 นาที';
-}
-
-byId('show-login').onclick = () => showAuth('login');
-byId('show-activation').onclick = () => showAuth('activation');
-runForm(otpRequest, authStatus, () => requestOtp('register'));
-byId('resend').onclick = async event => {
-  if (!otpRequest.reportValidity()) return;
-  const button = event.currentTarget;
-  button.disabled = true;
-  try { await requestOtp('resend-otp'); }
-  catch (error) { authStatus.textContent = error.message; }
-  finally { button.disabled = false; }
-};
-
-runForm(otpVerify, authStatus, async data => {
-  data.email = otpRequest.elements.email.value;
-  await api('/api/auth/verify-otp', {method: 'POST', data});
-  login.elements.email.value = data.email;
-  otpRequest.reset();
-  otpVerify.reset();
-  otpVerify.hidden = true;
-  byId('resend').hidden = true;
-  showAuth('login');
-  authStatus.textContent = 'เปิดใช้บัญชีแล้ว เข้าสู่ระบบด้วยรหัสผ่านที่เพิ่งตั้งได้เลย';
-  login.elements.password.focus();
-});
 
 runForm(login, authStatus, async data => {
   const result = await api('/api/auth/login', {method: 'POST', data});
@@ -139,12 +93,12 @@ async function listStations(options) {
 }
 
 function renderStation(station, samples) {
-  const labels = {STANDBY: 'พร้อมใช้งาน', DISPENSING: 'กำลังจ่ายน้ำ'};
-  byId('operation').textContent = labels[station.operation_status] || 'ยังไม่ทราบ';
-  byId('water').textContent = station.remaining_water_ml == null ? 'ยังไม่ทราบ' : `${number.format(station.remaining_water_ml)} มล.`;
+  const labels = {STANDBY: 'Ready', DISPENSING: 'Dispensing'};
+  byId('operation').textContent = labels[station.operation_status] || 'Unknown';
+  byId('water').textContent = station.remaining_water_ml == null ? 'Unknown' : `${number.format(station.remaining_water_ml)} mL`;
   const lastSeen = [station.last_seen_at, samples[0]?.received_at].filter(Boolean)
     .map(value => new Date(value).getTime()).reduce((latest, value) => Math.max(latest, value), 0);
-  byId('last-seen').textContent = lastSeen ? date.format(lastSeen) : 'ยังไม่มีข้อมูล';
+  byId('last-seen').textContent = lastSeen ? date.format(lastSeen) : 'No data received';
   if (stationEdit.dataset.station !== String(station.station_id)) {
     stationEdit.elements.name.value = station.name;
     stationEdit.elements.location.value = station.location || '';
@@ -182,7 +136,7 @@ async function refresh(reloadStations = false) {
     }
     if (!stationList.length) {
       clearStation();
-      dashboardStatus.textContent = 'ยังไม่มีสถานีที่กำหนดให้บัญชีนี้';
+      dashboardStatus.textContent = 'No stations have been assigned to this account.';
       return;
     }
     const id = encodeURIComponent(stations.value);
@@ -192,7 +146,7 @@ async function refresh(reloadStations = false) {
     ]);
     if (controller.signal.aborted) return;
     renderStation(station, telemetry.samples);
-    dashboardStatus.textContent = `อัปเดต ${date.format(new Date())}`;
+    dashboardStatus.textContent = `Updated ${date.format(new Date())}`;
   } catch (error) {
     if (controller.signal.aborted) return;
     clearStation();
@@ -222,7 +176,7 @@ byId('logout').onclick = async event => {
   button.disabled = true;
   try {
     await api('/api/auth/logout', {method: 'POST', auth: session});
-    endSession('ออกจากระบบแล้ว');
+    endSession('Signed out.');
   } catch (error) {
     if (session) dashboardStatus.textContent = error.message;
   } finally {
