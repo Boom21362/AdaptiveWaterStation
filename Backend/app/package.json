@@ -3,7 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "description": "Snapshot of the user-verified EC2 API; run export-running-backend.ps1 to copy its source files",
-  "engines": { "node": ">=24" },
-  "scripts": { "start": "node server.cjs" },
-  "dependencies": { "pg": "^8.0.0" }
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "start": "node server.cjs",
+    "test": "node --test test/admin-auth.test.cjs"
+  },
+  "dependencies": {
+    "jsonwebtoken": "9.0.3",
+    "nodemailer": "10.6.3",
+    "pg": "^8.0.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "0.6.1"
+  }
 }

@@ -1,0 +1,38 @@
+:root {
+  color-scheme: light;
+  font: 16px/1.55 system-ui, sans-serif;
+  color: #13353a;
+  background: #eef6f5;
+  --accent: #07635d;
+  --line: #c8dfdc;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+main { width: min(100% - 2rem, 64rem); margin: auto; padding-bottom: 3rem; }
+.topbar, .section-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
+.topbar { padding: 1.2rem 0; margin-bottom: 2rem; border-bottom: 1px solid var(--line); }
+.topbar strong { color: var(--accent); font-size: 1.15rem; }
+.topbar span, #account { color: #426264; }
+.panel { background: white; border: 1px solid var(--line); border-radius: 1rem; padding: clamp(1rem, 4vw, 2rem); margin-bottom: 1rem; }
+.auth-panel { max-width: 31rem; margin: 2.5rem auto; }
+h1 { margin: .6rem 0; font-size: clamp(1.75rem, 5vw, 2.45rem); line-height: 1.2; }
+h2 { margin-top: 0; font-size: 1.25rem; }
+form, label { display: grid; gap: .45rem; }
+form { gap: 1rem; margin-top: 1rem; }
+label { font-weight: 600; }
+input, select, button { font: inherit; min-height: 2.75rem; border: 1px solid var(--line); border-radius: .55rem; padding: .55rem .8rem; }
+input, select { width: 100%; min-width: 0; background: #fff; color: inherit; }
+button { background: var(--accent); color: white; border-color: var(--accent); font-weight: 600; cursor: pointer; }
+button:disabled { cursor: wait; opacity: .65; }
+button.secondary { background: #fff; color: var(--accent); border-color: var(--line); }
+:focus-visible { outline: 3px solid #3a90a0; outline-offset: 2px; }
+.status:empty { display: none; }
+.status { margin: 1rem 0 0; color: #31575a; }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .75rem; }
+.metrics div { padding: .8rem; border-radius: .65rem; background: #eef6f5; }
+dd { margin: .25rem 0 0; font-weight: 700; }
+.station-edit { grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); align-items: end; }
+#device-list { margin: 0; padding-left: 1.35rem; overflow-wrap: anywhere; }
+#device-list li + li { margin-top: .75rem; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #eef6f5; padding: .65rem; border-radius: .45rem; }

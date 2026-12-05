@@ -41,5 +41,5 @@ sudo install -m 0644 bridge.mjs forward.mjs package.json package-lock.json /opt/
 sudo env "PATH=$PATH" npm ci --omit=dev --ignore-scripts --prefix /opt/embedded-mqtt-bridge
 sudo install -m 0644 embedded-mqtt-bridge.service /etc/systemd/system/embedded-mqtt-bridge.service
 sudo systemctl daemon-reload
-printf '\nInstalled; NOT started. First test manually:\n'
-printf 'sudo -u embedded-backend /usr/local/bin/node /opt/embedded-mqtt-bridge/bridge.mjs\n'
+printf '\nInstalled. Configure /etc/embedded-backend/bridge-auth.env and deploy the matching backend before starting.\n'
+printf 'sudo systemctl start embedded-mqtt-bridge\n'
