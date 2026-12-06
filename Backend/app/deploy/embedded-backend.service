@@ -1,0 +1,21 @@
+[Unit]
+Description=Embedded project backend
+After=network.target
+
+[Service]
+Type=simple
+User=embedded-backend
+Group=embedded-backend
+WorkingDirectory=/opt/embedded-backend
+EnvironmentFile=/etc/embedded-backend/admin-auth.env
+EnvironmentFile=/etc/embedded-backend/bridge-auth.env
+ExecStart=/usr/local/bin/node /opt/embedded-backend/server.js
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

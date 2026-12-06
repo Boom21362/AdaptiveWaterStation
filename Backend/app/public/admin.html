@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AdaptiveWaterStation · Station administration</title>
+  <link rel="stylesheet" href="/admin/dashboard.css">
+  <script src="/admin/dashboard.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="topbar"><strong>AdaptiveWaterStation</strong><span>Station administration</span></header>
+    <section id="auth-panel" class="panel auth-panel" aria-labelledby="auth-title">
+      <h1 id="auth-title">Sign in</h1>
+      <form id="login" method="post" action="/api/auth/login">
+        <label>Email<input name="email" type="email" autocomplete="username" maxlength="254" required></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+        <button type="submit">Sign in to dashboard</button>
+      </form>
+      <p id="auth-status" class="status" role="status"></p>
+    </section>
+    <section id="dashboard" aria-labelledby="dashboard-title" hidden>
+      <div class="section-header">
+        <div><h1 id="dashboard-title">My stations</h1><p id="account"></p></div>
+        <button id="logout" class="secondary" type="button">Sign out</button>
+      </div>
+      <div class="panel">
+        <div class="section-header">
+          <label>Select station<select id="stations"></select></label>
+          <button id="refresh" class="secondary" type="button">Refresh</button>
+        </div>
+        <p id="dashboard-status" class="status" role="status"></p>
+        <div id="station-details" hidden>
+          <dl class="metrics">
+            <div><dt>Station status</dt><dd id="operation"></dd></div>
+            <div><dt>Water remaining</dt><dd id="water"></dd></div>
+            <div><dt>Last data received</dt><dd id="last-seen"></dd></div>
+          </dl>
+          <form id="station-edit" class="station-edit" method="post">
+            <label>Station name<input name="name" maxlength="200" required></label>
+            <label>Location<input name="location" maxlength="500"></label>
+            <button type="submit">Save station</button>
+          </form>
+        </div>
+      </div>
+      <section id="telemetry" class="panel" aria-labelledby="telemetry-title" hidden>
+        <h2 id="telemetry-title">Recent telemetry</h2>
+        <p id="devices-empty" hidden>No telemetry has been received for this station yet.</p>
+        <ul id="device-list"></ul>
+      </section>
+    </section>
+  </main>
+</body>
+</html>
