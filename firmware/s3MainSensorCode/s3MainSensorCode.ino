@@ -544,7 +544,7 @@ void setup() {
 // =========================================================================
 void loop() {
   server.handleClient();
-  // VisionMqtt services the shared MQTT client on its network task.
+  vision::serviceCloud();  // cloudLoop(): AWS IoT connection, station telemetry, incoming verdicts
 
   unsigned long now = millis();
 

@@ -1,7 +1,11 @@
 #pragma once
 
-// This sketch shares its existing live JPEG buffer with one network task. The Arduino
-// loop owns the camera UART. Only the network task uses the MQTT client after setup.
+// Camera frames to AWS IoT, sharing StationCloud's one MQTT connection.
+//
+// loop() owns the camera UART and runs StationCloud (cloudLoop: connect, reconnect, telemetry, and
+// receiving verdicts) through serviceCloud(). A frame upload takes ~1 s, so it runs on its own task
+// to keep the pump checks in loop() responsive. `mqttLock` lets only one task use the MQTT client at
+// a time; while an upload holds it, loop() skips cloudLoop() for that pass instead of waiting.
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/queue.h>
@@ -12,11 +16,12 @@ constexpr char verdictTopic[] = "water/AWS01/verdict";
 struct Reply { char json[1024]; };
 static QueueHandle_t replies;
 static SemaphoreHandle_t freeBuffer;
+static SemaphoreHandle_t mqttLock;
 static TaskHandle_t task;
 static uint8_t *buffer;
 static size_t queuedLength;
 static char uploadId[32];
-static char awaiting[32];  // accessed only by the network task
+static char awaiting[32];  // frame whose verdict we keep; guarded by mqttLock
 static String wantedId, verdict = "{\"status\":\"waiting_for_frame\"}";
 static uint32_t verdictSeq;                 // bumps each time `verdict` changes (loop task only)
 static std::atomic<bool> online{false};
@@ -32,30 +37,17 @@ static void onMessage(const char *topic, const char *payload, int size) {
   xQueueOverwrite(replies, &r);
 }
 
+// Uploads one frame each time submit() wakes it. Connecting is StationCloud's job, not this task's.
 static void network(void *) {
-  awsIotOnMessage(onMessage);
-  awsIotSubscribe(verdictTopic);
-  uint32_t lastBegin = millis();
   for (;;) {
-    if (!awsIotStarted()) {
-      // setup()'s cloudBegin already started Wi-Fi with auto-reconnect. Starting it again while it is
-      // still connecting only fails with "wifi:sta is connecting, cannot set config", so wait for it,
-      // restarting Wi-Fi at most once a minute in case its own retries have stopped.
-      if (WiFi.status() == WL_CONNECTED || WiFi.getMode() == WIFI_MODE_NULL || millis() - lastBegin > 60000) {
-        lastBegin = millis();
-        awsIotBegin("AWS01", WIFI_SSID, WIFI_PASSWORD, AWS_IOT_ENDPOINT,
-                    AWS_CERT_CA, AWS_CERT_CRT, AWS_CERT_PRIVATE);
-      }
-      if (!awsIotStarted()) vTaskDelay(pdMS_TO_TICKS(5000));
-    }
-    awsIotLoop();
-    online.store(awsIotConnected());
-    if (!ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(30))) continue;
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    xSemaphoreTake(mqttLock, portMAX_DELAY);  // waits out a cloudLoop() pass, or a reconnect
     strlcpy(awaiting, uploadId, sizeof awaiting);
     char topic[80];
     snprintf(topic, sizeof topic, "water/AWS01/frames/%s", uploadId);
     unsigned long started = millis();
     bool sent = awsIotPublishBytes(topic, buffer, queuedLength);
+    xSemaphoreGive(mqttLock);
     if (logging.load()) {
       if (sent)
         Serial.printf("[VISION] Sent frame %s to AWS (%u B in %lu ms). Waiting for the verdict...\n",
@@ -72,13 +64,26 @@ static void network(void *) {
   }
 }
 
+// Call in setup() after cloudBegin(). Verdicts arrive through StationCloud's connection.
 static void begin(uint8_t *liveBuffer) {
   buffer = liveBuffer;
   freeBuffer = xSemaphoreCreateBinary();
+  mqttLock = xSemaphoreCreateMutex();
   replies = xQueueCreate(1, sizeof(Reply));
-  if (!freeBuffer || !replies || !buffer) return;
-  if (xTaskCreate(network, "vision-mqtt", 8192, nullptr, 1, &task) == pdPASS)
+  awsIotOnMessage(onMessage);
+  awsIotSubscribe(verdictTopic);  // kept, and re-sent on every reconnect
+  if (!freeBuffer || !mqttLock || !replies || !buffer) return;
+  // Core 0, so it runs alongside loop() (core 1) and picks up the lock as soon as loop() frees it.
+  if (xTaskCreatePinnedToCore(network, "vision-mqtt", 8192, nullptr, 1, &task, 0) == pdPASS)
     xSemaphoreGive(freeBuffer);
+}
+
+// Call every loop(): runs StationCloud's cloudLoop() unless a frame upload is using the connection.
+static void serviceCloud() {
+  if (mqttLock && xSemaphoreTake(mqttLock, 0) != pdTRUE) return;  // upload in progress: next pass
+  cloudLoop();
+  online.store(cloudConnected());
+  if (mqttLock) xSemaphoreGive(mqttLock);
 }
 
 static bool acquire() { return task && xSemaphoreTake(freeBuffer, 0) == pdTRUE; }
