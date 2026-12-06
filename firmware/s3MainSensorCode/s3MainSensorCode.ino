@@ -9,8 +9,10 @@
 // =========================================================================
 // 1. PIN DEFINITIONS (ESP32-WROOM)
 // =========================================================================
-#define DHTPIN 33                     // DHT11 / HW-507 Data
+#define DHTPIN 4                      // Moved to GPIO 4 to free up GPIO 32/33
 #define DHTTYPE DHT11
+const int CAM_RX_PIN          = 16;   // Serial2 RX2 -> Connect to CAM U0TXD (TX)
+const int CAM_TX_PIN          = 17;   // Serial2 TX2 -> Connect to CAM U0RXD (RX)
 const int ULTRASONIC_TRIG_PIN = 21;   // HC-SR04 TRIG
 const int ULTRASONIC_ECHO_PIN = 22;   // HC-SR04 ECHO
 const int SENSOR_PIN_FLOW     = 19;   // YF-S401 Flow sensor yellow wire
@@ -62,7 +64,7 @@ unsigned long lastFlowRead             = 0;
 float currentMassGrams = 0.0;
 long currentMassRaw    = 0;
 
-// --- CAMERA STATE (Serial2: RX2=16, TX2=17) ---
+// --- CAMERA STATE (Serial2: RX2=32, TX2=14) ---
 const size_t MAX_JPG     = 40000;
 uint8_t* latestBottleJpg = nullptr;
 size_t latestBottleLen   = 0;
@@ -112,6 +114,10 @@ bool checkCameraStatus() {
     if (Serial2.available()) {
       response += (char)Serial2.read();
       if (response.indexOf("PONG") != -1) return true;
+      if (response.indexOf("CAM_INIT_FAIL") != -1) {
+        Serial.println("[DIAGNOSTIC] CAM replied: CAM_INIT_FAIL");
+        return false;
+      }
     }
   }
   return false;
@@ -267,15 +273,15 @@ void setup() {
   digitalWrite(RELAY_PIN, RELAY_ACTIVE_LOW ? HIGH : LOW);
   pinMode(RELAY_PIN, OUTPUT);
 
-  // Initialize ESP-32S CAM UART2
-  Serial2.begin(115200, SERIAL_8N1, 16, 17);
+  // Initialize ESP32-CAM UART2 on safe pins (RX2=32, TX2=14)
+  Serial2.begin(115200, SERIAL_8N1, CAM_RX_PIN, CAM_TX_PIN);
   Serial2.setTimeout(2500);
 
   latestBottleJpg = (uint8_t*)malloc(MAX_JPG);
   liveJpg         = (uint8_t*)malloc(MAX_JPG);
 
   // Initialize Sensors
-  dht.begin(DHTPIN);
+  dht.begin();
   pinMode(ULTRASONIC_TRIG_PIN, OUTPUT);
   digitalWrite(ULTRASONIC_TRIG_PIN, LOW);
   pinMode(ULTRASONIC_ECHO_PIN, INPUT);
@@ -301,6 +307,7 @@ void setup() {
 
   Serial.print("OPEN DASHBOARD IN BROWSER: http://");
   Serial.println(WiFi.localIP());
+  Serial.println("Type '?' in Serial Monitor for the command menu.");
 
   // Initial Diagnostics
   cameraHealthy = checkCameraStatus();
@@ -328,7 +335,7 @@ void setup() {
 // =========================================================================
 void loop() {
   server.handleClient();
-  cloudLoop();
+  // cloudLoop(); // Uncomment when ready to enable AWS IoT Core keep-alive loop
 
   unsigned long now = millis();
 
@@ -439,26 +446,74 @@ void loop() {
     }
   }
 
-  // 6. Serial Monitor Manual Commands ('c'=photo, 's'=stop pump, 't'=tare, 'r'=reset mL)
+  // 6. Enhanced Serial Monitor Commands (WROOM + Pass-Through to CAM)
   if (Serial.available()) {
     char key = Serial.read();
-    if (key == 'c' || key == 'C') {
+
+    // --- FORWARDED TO ESP32-CAM ---
+    if (key == 'p' || key == 'P') {
+      Serial.println("\n[WROOM] Sending Manual Ping to CAM...");
       cameraHealthy = checkCameraStatus();
       cloudFaultIf("CAM_FAULT", !cameraHealthy, 5);
-      if (cameraHealthy) requestPhotoFromCam(latestBottleJpg, &latestBottleLen);
-    } else if (key == 's' || key == 'S') {
+      if (cameraHealthy) {
+        Serial.println("[CAM -> WROOM] >>> PONG! Camera is online.");
+      } else {
+        Serial.println("[CAM -> WROOM] >>> NO RESPONSE / CAM OFFLINE!");
+      }
+    } 
+    else if (key == 'c' || key == 'C') {
+      Serial.println("\n[WROOM] Requesting Snapshot from CAM...");
+      if (requestPhotoFromCam(latestBottleJpg, &latestBottleLen)) {
+        cameraHealthy = true;
+        cloudFaultIf("CAM_FAULT", false, 5);
+        Serial.printf("[CAM -> WROOM] Success! Captured %u bytes.\n", (unsigned)latestBottleLen);
+      } else {
+        cloudFaultIf("CAM_FAULT", true, 5);
+        Serial.println("[CAM -> WROOM] Capture failed or timed out.");
+      }
+    }
+    else if (key == 'd' || key == 'D' || key == 'r' || key == 'R' || (key >= '1' && key <= '5')) {
+      // Pass-through for CAM diagnostics & resolution options
+      Serial.printf("[WROOM] Forwarding '%c' to CAM...\n", key);
+      while (Serial2.available()) Serial2.read();
+      Serial2.write(key);
+
+      unsigned long startWait = millis();
+      while (millis() - startWait < 800) {
+        while (Serial2.available()) {
+          Serial.write(Serial2.read());
+        }
+      }
+    }
+
+    // --- LOCAL WROOM COMMANDS ---
+    else if (key == 's' || key == 'S') {
       setPump(false);
       bottleFullLatch = true;
       Serial.println("[MANUAL] Pump stopped & locked.");
-    } else if (key == 't' || key == 'T') {
+    } 
+    else if (key == 't' || key == 'T') {
       if (scale.is_ready()) {
         scale.tare();
         Serial.println("[SCALE] Tared to 0.0 g!");
       }
-    } else if (key == 'r' || key == 'R') {
+    } 
+    else if (key == 'x' || key == 'X') {
       totalWaterML = 0.0;
       sessionWaterML = 0.0;
       Serial.println("[FLOW] Reset water mL to 0.");
+    }
+    else if (key == '?') {
+      Serial.println("\n=== COMMAND MENU ===");
+      Serial.println(" P   : Ping Camera");
+      Serial.println(" C   : Take Photo");
+      Serial.println(" D   : Cam Diagnostics");
+      Serial.println(" R   : Cam Resolution Menu");
+      Serial.println(" 1-5 : Set Cam Resolution");
+      Serial.println(" S   : Stop Pump");
+      Serial.println(" T   : Tare Scale");
+      Serial.println(" X   : Reset mL Counter");
+      Serial.println("====================\n");
     }
   }
 }
