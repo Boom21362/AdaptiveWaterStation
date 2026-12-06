@@ -264,6 +264,15 @@ inline AwsIotBeginResult awsIotBegin(const char *thingName, const char *wifiSsid
   return awsIotBegin(cfg);
 }
 
+inline bool awsIotStarted() { return awsiot_detail::st().mqtt != nullptr; }
+
+// The MQTT library streams binary payloads separately from its small packet-header buffer.
+inline bool awsIotPublishBytes(const char *topic, const uint8_t *data, size_t length) {
+  auto *client = awsiot_detail::st().mqtt;
+  return client && client->connected() && data && length && length <= 131072 &&
+         client->publish(topic, reinterpret_cast<const char *>(data), (int)length, false, 1);
+}
+
 // True while the MQTT connection to AWS is up.
 inline bool awsIotConnected() {
   awsiot_detail::State &s = awsiot_detail::st();

@@ -1,0 +1,67 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Parameters:
+  Bucket: {Type: String}
+  Endpoint: {Type: String}
+  WorkerRole: {Type: String}
+  DeviceCertificate: {Type: String}
+Resources:
+  Failed:
+    Type: AWS::SQS::Queue
+    Properties: {MessageRetentionPeriod: 345600}
+  Frames:
+    Type: AWS::SQS::Queue
+    Properties:
+      VisibilityTimeout: 120
+      MessageRetentionPeriod: 3600
+      RedrivePolicy: {deadLetterTargetArn: !GetAtt Failed.Arn, maxReceiveCount: 4}
+  RouterRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Principal: {Service: iot.amazonaws.com}, Action: 'sts:AssumeRole', Condition: {StringEquals: {'aws:SourceAccount': !Ref 'AWS::AccountId'}}}
+      Policies:
+        - PolicyName: enqueue
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - {Effect: Allow, Action: 'sqs:SendMessage', Resource: !GetAtt Frames.Arn}
+  Router:
+    Type: AWS::IoT::TopicRule
+    Properties:
+      TopicRulePayload:
+        AwsIotSqlVersion: '2016-03-23'
+        Sql: "SELECT encode(*, 'base64') AS jpeg, topic(4) AS frame_id, timestamp() AS received_ms FROM 'water/AWS01/frames/+'"
+        Actions:
+          - Sqs: {QueueUrl: !Ref Frames, RoleArn: !GetAtt RouterRole.Arn, UseBase64: false}
+  DevicePolicy:
+    Type: AWS::IoT::Policy
+    Properties:
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Action: 'iot:Publish', Resource: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/water/AWS01/frames/*'}
+          - {Effect: Allow, Action: 'iot:Subscribe', Resource: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topicfilter/water/AWS01/verdict'}
+          - {Effect: Allow, Action: 'iot:Receive', Resource: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/water/AWS01/verdict'}
+  Attach:
+    Type: AWS::IoT::PolicyPrincipalAttachment
+    Properties: {PolicyName: !Ref DevicePolicy, Principal: !Ref DeviceCertificate}
+  WorkerAccess:
+    Type: AWS::IAM::Policy
+    Properties:
+      Roles: [!Ref WorkerRole]
+      PolicyName: StationVisionFrames
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - {Effect: Allow, Action: ['sqs:ReceiveMessage','sqs:DeleteMessage'], Resource: !GetAtt Frames.Arn}
+          - {Effect: Allow, Action: 'sagemaker:InvokeEndpoint', Resource: !Sub 'arn:${AWS::Partition}:sagemaker:${AWS::Region}:${AWS::AccountId}:endpoint/${Endpoint}'}
+          - {Effect: Allow, Action: ['iot:Publish','iot:RetainPublish'], Resource: !Sub 'arn:${AWS::Partition}:iot:${AWS::Region}:${AWS::AccountId}:topic/water/AWS01/verdict'}
+          - Effect: Allow
+            Action: ['s3:GetObject','s3:PutObject']
+            Resource: [!Sub 'arn:${AWS::Partition}:s3:::${Bucket}/live.jpg', !Sub 'arn:${AWS::Partition}:s3:::${Bucket}/verdict', !Sub 'arn:${AWS::Partition}:s3:::${Bucket}/results/AWS01/*']
+          - {Effect: Allow, Action: 's3:GetObject', Resource: !Sub 'arn:${AWS::Partition}:s3:::${Bucket}/deploy/vision-worker.py'}
+          - {Effect: Allow, Action: 's3:ListBucket', Resource: !Sub 'arn:${AWS::Partition}:s3:::${Bucket}', Condition: {StringLike: {'s3:prefix': 'results/AWS01/*'}}}
+Outputs:
+  Queue: {Value: !Ref Frames}
