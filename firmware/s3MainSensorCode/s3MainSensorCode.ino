@@ -5,6 +5,9 @@
 #include <HX711.h>
 #include "secrets.h"
 #include <StationCloud.h>
+#include <atomic>
+#include "VisionMqtt.h"
+#include "CamFrameReader.h"
 
 // =========================================================================
 // 1. PIN DEFINITIONS (ESP32-WROOM)
@@ -32,6 +35,17 @@ const unsigned long MAX_FILL_MS  = 20000;  // 20s optional safety timeout
 const float MAX_FILL_ML          = 500.0;  // 500 mL optional safety volume cap
 const float YFS401_FACTOR        = 98.0;   // 98 Hz = 1 L/min (5880 pulses/L)
 float CAL_FACTOR_GRAMS           = 420.0;  // Load cell calibration factor
+
+// The station uploads camera frames to AWS on its own (MQTT -> SageMaker -> verdict).
+// Override either value with a #define in secrets.h.
+#ifndef VISION_IDLE_INTERVAL_MS
+#define VISION_IDLE_INTERVAL_MS 10000UL  // no bottle: one frame every 10 s keeps the public live.jpg fresh
+#endif
+#ifndef VISION_VERDICT_WAIT_MS
+#define VISION_VERDICT_WAIT_MS 5000UL    // during a fill: next frame when the verdict arrives, or after this
+#endif
+const unsigned long CAM_MARKER_TIMEOUT_MS = 4000;   // camera must start its reply within this
+const unsigned long CAM_FRAME_TIMEOUT_MS  = 12000;  // whole frame; 65 KB takes ~5.6 s at 115200 baud
 
 DHT dht(DHTPIN, DHTTYPE);
 HX711 scale;
@@ -70,9 +84,21 @@ long currentMassRaw    = 0;
 const size_t MAX_JPG     = 65000;
 uint8_t* latestBottleJpg = nullptr;
 size_t latestBottleLen   = 0;
-uint8_t* liveJpg         = nullptr;
+uint8_t* liveJpg         = nullptr;  // upload buffer, shared with the MQTT task through vision::acquire()
 size_t liveLen           = 0;
 bool cameraHealthy       = false;
+
+// --- AUTOMATIC FRAME CAPTURE ---
+// A frame takes 1-3 s on the 115200-baud UART. loop() reads it a chunk per pass, so the ultrasonic
+// check (which turns the pump off when the bottle is removed) keeps running during the transfer.
+CamFrameReader camReader;
+bool camCapturing          = false;  // a frame is arriving on Serial2; nothing else may use Serial2
+bool camWanted             = false;  // capture as soon as possible (bottle arrival, /analyze)
+bool camForBottle          = false;  // also keep the next frame as the dashboard's bottle snapshot
+bool liveValid             = false;  // liveJpg holds a complete frame
+unsigned long camStartMs   = 0;
+unsigned long lastCamDoneMs = 0;
+unsigned long lastSubmitMs = 0;
 
 // =========================================================================
 // 3. HARDWARE HELPERS
@@ -167,6 +193,83 @@ void sendJpeg(const uint8_t* buf, size_t len) {
   server.send_P(200, "image/jpeg", (const char*)buf, len);
 }
 
+// Starts reading one frame into liveJpg. Returns false if a capture is running or the MQTT task
+// is still uploading the previous frame from liveJpg.
+bool startCapture() {
+  if (camCapturing || !liveJpg || !vision::acquire()) return false;
+  liveValid = false;
+  while (Serial2.available()) Serial2.read();
+  camReader.begin(liveJpg, MAX_JPG);
+  Serial2.write('C');
+  camCapturing = true;
+  camStartMs = millis();
+  return true;
+}
+
+void finishCapture(bool ok) {
+  camCapturing = false;
+  lastCamDoneMs = millis();
+  cameraHealthy = ok;
+  cloudFaultIf("CAM_FAULT", !ok, 5);
+  if (!ok) {
+    camForBottle = false;
+    vision::release();
+    return;
+  }
+  liveLen = camReader.length();
+  liveValid = true;
+  if (camForBottle) {
+    memcpy(latestBottleJpg, liveJpg, liveLen);
+    latestBottleLen = liveLen;
+    camForBottle = false;
+  }
+  if (vision::online.load()) {
+    vision::submit(liveLen);  // the MQTT task publishes liveJpg, then frees it
+    lastSubmitMs = millis();
+  } else {
+    vision::release();
+  }
+}
+
+// Called every loop(): takes whatever bytes have arrived and never waits for more.
+void pollCapture() {
+  if (!camCapturing) return;
+  uint8_t chunk[256];
+  CamFrameReader::Result result = CamFrameReader::BUSY;
+  while (result == CamFrameReader::BUSY) {
+    size_t avail = Serial2.available();
+    if (avail == 0) break;
+    size_t n = Serial2.read(chunk, avail < sizeof chunk ? avail : sizeof chunk);
+    result = camReader.feed(chunk, n);
+  }
+  unsigned long age = millis() - camStartMs;
+  if (result == CamFrameReader::BUSY &&
+      (age > CAM_FRAME_TIMEOUT_MS || (!camReader.started() && age > CAM_MARKER_TIMEOUT_MS)))
+    result = CamFrameReader::FAILED;
+  if (result != CamFrameReader::BUSY) finishCapture(result == CamFrameReader::DONE);
+}
+
+// For code that talks to the camera directly (Serial Monitor commands): finish the frame first.
+void waitCaptureIdle() {
+  while (camCapturing) {
+    pollCapture();
+    delay(1);
+  }
+}
+
+// Decides when the next frame goes up. During a fill, frames go back to back, each one after the
+// previous verdict (VisionMqtt keeps only the newest frame's verdict, so overlapping would drop them).
+void scheduleCapture(unsigned long now) {
+  if (camCapturing) return;
+  bool due;
+  if (camWanted) due = true;
+  else if (!vision::online.load()) due = false;
+  else if (obstaclePresent && cameraHealthy)
+    due = !vision::awaitingVerdict() || now - lastSubmitMs >= VISION_VERDICT_WAIT_MS;
+  else due = now - lastCamDoneMs >= VISION_IDLE_INTERVAL_MS;
+  if (due && startCapture()) camWanted = false;
+}
+
 // =========================================================================
 // 4. WEB DASHBOARD & AI CONTROL ENDPOINTS
 // =========================================================================
@@ -174,7 +277,7 @@ void handleRoot() {
   String statusText    = obstaclePresent ? (bottleFullLatch ? "BOTTLE FULL (Locked)" : "BOTTLE PRESENT (Filling)") : "CLEAR (Standby)";
   String pumpText      = pumpRunning ? "<span style='color:#00ff88;'>RUNNING</span>" : "<span style='color:#dc3545;'>OFF</span>";
   String camStatusText = cameraHealthy ? "<span style='color:#28a745;'>ONLINE</span>" : "<span style='color:#dc3545;'>OFFLINE</span>";
-  String awsStatusText = cloudConnected() ? "<span style='color:#28a745;'>CONNECTED</span>" : "<span style='color:#ffc107;'>BUFFERING (" + String(cloudBuffered()) + ")</span>";
+  String awsStatusText = vision::online.load() ? "<span style='color:#28a745;'>CONNECTED</span>" : "<span style='color:#ffc107;'>BUFFERING (" + String(cloudBuffered()) + ")</span>";
   String dhtStatusText = dhtHealthy ? "<span style='color:#28a745;'>ONLINE</span>" : "<span style='color:#dc3545;'>OFFLINE</span>";
   String distDisplay   = (currentDistanceCm < 0) ? "Clear" : String(currentDistanceCm, 1) + " cm";
 
@@ -203,6 +306,8 @@ void handleRoot() {
   }
 
   html += "<button onclick=\"location.reload()\">Refresh</button>"
+          "<button onclick=\"fetch('/analyze',{method:'POST'}).then(r=>r.text()).then(t=>document.getElementById('result').textContent=t)\">Analyze fresh frame</button>"
+          "<button onclick=\"fetch('/verdict').then(r=>r.text()).then(t=>document.getElementById('result').textContent=t)\">Show verdict</button><pre id='result'></pre>"
           "<button style='background:#dc3545;' onclick=\"fetch('/pump/stop').then(()=>location.reload())\">STOP Pump</button>"
           "<button style='background:#444;' onclick=\"location.href='/reset_flow'\">Reset mL</button>"
           "<button style='background:#28a745;' onclick=\"location.href='/tare'\">Tare Scale</button>"
@@ -218,16 +323,20 @@ void handleLatestJpg() {
   sendJpeg(latestBottleJpg, latestBottleLen);
 }
 
-// Polled by Laptop Python AI model to inspect live water level
+// The most recent frame the station captured (and uploaded). It never starts a capture of its own.
 void handleLiveJpg() {
-  if (!requestPhotoFromCam(liveJpg, &liveLen)) {
-    cloudFaultIf("CAM_FAULT", true, 5);
-    server.send(500, "text/plain", "CAM UART timeout");
+  if (camCapturing) waitCaptureIdle();  // liveJpg is half-written until the frame completes
+  if (!liveValid) {
+    server.send(503, "text/plain", "No camera frame yet");
     return;
   }
-  cameraHealthy = true;
-  cloudFaultIf("CAM_FAULT", false, 5);
   sendJpeg(liveJpg, liveLen);
+}
+
+// Asks for a frame now instead of at the next scheduled time. Read the result from /verdict.
+void handleAnalyze() {
+  camWanted = true;
+  server.send(202, "application/json", "{\"status\":\"capture_queued\"}");
 }
 
 // Called by Laptop AI (/valve/close or /pump/stop) when bottle is full
@@ -280,6 +389,9 @@ void setup() {
   pinMode(RELAY_PIN, OUTPUT);
 
   // Initialize ESP32-CAM UART2 (RX2=16, TX2=17)
+  // The default 256-byte receive buffer fills in ~22 ms at 115200 baud; loop() can be busy longer
+  // (HX711, DHT, web page) while a frame is arriving, so give it room. Must come before begin().
+  Serial2.setRxBufferSize(8192);
   Serial2.begin(115200, SERIAL_8N1, CAM_RX_PIN, CAM_TX_PIN);
   Serial2.setTimeout(3000); // Increased timeout for heavier VGA transfers
 
@@ -348,7 +460,13 @@ void setup() {
   // Register HTTP Endpoints
   server.on("/", handleRoot);
   server.on("/latest.jpg", handleLatestJpg);
-  server.on("/live.jpg", handleLiveJpg);
+  vision::begin(liveJpg);
+  server.on("/live.jpg", HTTP_GET, handleLiveJpg);
+  server.on("/analyze", HTTP_POST, handleAnalyze);
+  server.on("/verdict", HTTP_GET, []() {
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(200, "application/json", vision::currentVerdict());
+  });
   server.on("/pump/stop", handlePumpStop);
   server.on("/valve/close", handlePumpStop); // Alias for AI script
   server.on("/status", handleStatusJson);
@@ -362,9 +480,13 @@ void setup() {
 // =========================================================================
 void loop() {
   server.handleClient();
-  // cloudLoop(); // Uncomment when ready to enable AWS IoT Core keep-alive loop
+  // VisionMqtt services the shared MQTT client on its network task.
 
   unsigned long now = millis();
+
+  // 0. Camera frames: read what has arrived, then start the next frame when it is due.
+  pollCapture();
+  scheduleCapture(now);
 
   // 1. Poll HC-SR04 Ultrasonic every 100ms with Hysteresis (12cm ON / 15cm OFF)
   static int clearStreak = 0;
@@ -408,10 +530,9 @@ void loop() {
       Serial.println("[PUMP] Started filling.");
     }
 
-    if (cameraHealthy) {
-      bool ok = requestPhotoFromCam(latestBottleJpg, &latestBottleLen);
-      cloudFaultIf("CAM_FAULT", !ok, 5);
-    }
+    // The next frame is the arrival photo: uploaded, and kept for the dashboard's snapshot.
+    camWanted = true;
+    camForBottle = true;
   } else if (edge == CLOUD_BOTTLE_LEFT) {
     obstaclePresent = false;
     setPump(false);
@@ -491,6 +612,7 @@ void loop() {
   // 6. Enhanced Serial Monitor Commands (WROOM + Pass-Through to CAM)
   if (Serial.available()) {
     char key = Serial.read();
+    if (key && strchr("pPcCdDrR12345", key)) waitCaptureIdle();  // these keys talk to the camera
 
     // --- FORWARDED TO ESP32-CAM ---
     if (key == 'p' || key == 'P') {
