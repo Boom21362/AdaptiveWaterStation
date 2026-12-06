@@ -1,8 +1,10 @@
+import { NextRequest } from "next/server";
+
 const API_BASE_URL = "https://api.embed-project.thiraphatpp.com";
 
 const noStoreHeaders = { "Cache-Control": "no-store" };
 
-export async function GET(request: Request) {
+export async function GET(request: NextRequest) {
   const incoming = new URL(request.url);
   const upstream = new URL("/api/telemetry", API_BASE_URL);
   for (const key of ["device_id", "limit", "from", "to"]) {
@@ -11,7 +13,7 @@ export async function GET(request: Request) {
   }
   try {
     const headers: Record<string, string> = { Accept: "application/json" };
-    const authorization = request.headers.get("authorization");
+    const authorization = request.headers.get("authorization") ?? (request.cookies.get("aws_admin_session")?.value ? `Bearer ${request.cookies.get("aws_admin_session")?.value}` : null);
     if (authorization) headers.Authorization = authorization;
     const response = await fetch(upstream, {
       cache: "no-store",
