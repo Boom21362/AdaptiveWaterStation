@@ -91,7 +91,6 @@ export function LatestTelemetryCard() {
           <span className="telemetry-icon"><Radio size={16} /></span>
           <div>
             <div className="panel-title">Cloud telemetry</div>
-            <div className="panel-caption">Latest sample from test-node-01 · refreshes every 4 seconds</div>
           </div>
         </div>
         <span className={"telemetry-state " + state}>

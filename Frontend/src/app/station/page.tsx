@@ -45,9 +45,7 @@ export default function StationManagementPage() {
     <AppShell title="Station management">
       <main className="content">
         <PageHeading
-          eyebrow="FLEET · API DATA"
           title="Station management"
-          subtitle="Stations returned by the connected API."
         />
         <div className="station-toolbar">
           <label className="search-wrap">

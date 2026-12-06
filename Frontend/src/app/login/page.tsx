@@ -29,16 +29,14 @@ export default function LoginPage() {
     <header className="auth-topbar">
       <Link href="/" className="auth-brand" aria-label="Adaptive Water Station home">
         <span className="auth-brand-mark"><Droplet size={17} strokeWidth={2.5}/></span>
-        <span><strong>ADAPTIVE WATER STATION</strong><small>Station operations</small></span>
+        <span><strong>ADAPTIVE WATER STATION</strong></span>
       </Link>
       <Link href="/" className="auth-back"><ArrowLeft size={14}/> Back to overview</Link>
     </header>
 
     <section className="auth-card" aria-labelledby="auth-heading">
       <div className="auth-card-mark"><LockKeyhole size={17}/></div>
-      <div className="auth-eyebrow">ADMIN WORKSPACE</div>
       <h1 id="auth-heading">Welcome back</h1>
-      <p className="auth-subtitle">Sign in to manage your assigned water stations.</p>
 
       <form className="auth-form" onSubmit={handleSubmit}>
         <label className="auth-field"><span>Email address</span><span className="auth-input-wrap"><Mail size={15}/><input name="email" type="email" autoComplete="username" placeholder="you@example.com" value={email} onChange={event => setEmail(event.target.value)} required/></span></label>
@@ -46,8 +44,6 @@ export default function LoginPage() {
         {error && <div className="auth-notice auth-error" role="alert">{error}</div>}
         <button className="auth-submit" type="submit" disabled={submitting}>{submitting ? "Signing in…" : "Sign in"}<ArrowRight size={15}/></button>
       </form>
-      <div className="auth-switch auth-admin-note">Administrator accounts are provisioned by your system operator.</div>
     </section>
-    <footer className="auth-footer"><span>Adaptive Water Station</span><span>Secure admin access</span></footer>
   </main>;
 }
