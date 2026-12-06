@@ -64,6 +64,7 @@ int main() {
   // The camera's failure reply ends the capture at once.
   r.begin(buf.data(), buf.size());
   CHECK(run(r, bytes("noise ERR!"), {2}) == CamFrameReader::FAILED);
+  CHECK(r.error() && std::string(r.error()) == "camera replied ERR!");
 
   // A cut-off frame stays BUSY; the sketch's timeout ends it.
   {
@@ -72,13 +73,19 @@ int main() {
     r.begin(buf.data(), buf.size());
     CHECK(run(r, f, {64}) == CamFrameReader::BUSY);
     CHECK(r.started());
+    CHECK(r.received() == jpeg.size() - 10);
+    CHECK(r.error() == nullptr);
   }
 
   // Lengths of zero or larger than the buffer are rejected.
   r.begin(buf.data(), buf.size());
   CHECK(run(r, frame({}, 0), {4}) == CamFrameReader::FAILED);
+  CHECK(r.error() && std::string(r.error()) == "camera sent an empty frame");
   r.begin(buf.data(), 4000);
   CHECK(run(r, frame(jpeg, (uint32_t)jpeg.size()), {100}) == CamFrameReader::FAILED);
+  CHECK(r.error() && std::string(r.error()) == "frame larger than the buffer");
+  r.begin(buf.data(), buf.size());
+  CHECK(r.error() == nullptr);  // begin() clears the previous failure
 
   // Text with no marker never starts a frame.
   r.begin(buf.data(), buf.size());
