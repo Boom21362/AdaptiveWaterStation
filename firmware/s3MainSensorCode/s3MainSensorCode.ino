@@ -44,6 +44,9 @@ float CAL_FACTOR_GRAMS           = 420.0;  // Load cell calibration factor
 #ifndef VISION_VERDICT_WAIT_MS
 #define VISION_VERDICT_WAIT_MS 5000UL    // during a fill: next frame when the verdict arrives, or after this
 #endif
+#ifndef VISION_LOG
+#define VISION_LOG 1                     // 1 = print [VISION] lines on the Serial Monitor (toggle with 'V')
+#endif
 const unsigned long CAM_MARKER_TIMEOUT_MS = 4000;   // camera must start its reply within this
 const unsigned long CAM_FRAME_TIMEOUT_MS  = 12000;  // whole frame; 65 KB takes ~5.6 s at 115200 baud
 
@@ -99,6 +102,9 @@ bool liveValid             = false;  // liveJpg holds a complete frame
 unsigned long camStartMs   = 0;
 unsigned long lastCamDoneMs = 0;
 unsigned long lastSubmitMs = 0;
+unsigned long frameCount   = 0;      // frames requested since boot, for the Serial Monitor
+const char* camWantedWhy   = "";     // why camWanted was set
+const char* camWhy         = "";     // why the frame in progress was taken
 
 // =========================================================================
 // 3. HARDWARE HELPERS
@@ -193,9 +199,11 @@ void sendJpeg(const uint8_t* buf, size_t len) {
   server.send_P(200, "image/jpeg", (const char*)buf, len);
 }
 
+#define VLOG(...) do { if (vision::logging.load()) Serial.printf(__VA_ARGS__); } while (0)
+
 // Starts reading one frame into liveJpg. Returns false if a capture is running or the MQTT task
 // is still uploading the previous frame from liveJpg.
-bool startCapture() {
+bool startCapture(const char* why) {
   if (camCapturing || !liveJpg || !vision::acquire()) return false;
   liveValid = false;
   while (Serial2.available()) Serial2.read();
@@ -203,15 +211,20 @@ bool startCapture() {
   Serial2.write('C');
   camCapturing = true;
   camStartMs = millis();
+  camWhy = why;
+  frameCount++;
   return true;
 }
 
-void finishCapture(bool ok) {
+// `error` is null when the frame arrived complete.
+void finishCapture(const char* error) {
+  unsigned long tookMs = millis() - camStartMs;
   camCapturing = false;
   lastCamDoneMs = millis();
-  cameraHealthy = ok;
-  cloudFaultIf("CAM_FAULT", !ok, 5);
-  if (!ok) {
+  cameraHealthy = !error;
+  cloudFaultIf("CAM_FAULT", error != nullptr, 5);
+  if (error) {
+    VLOG("[VISION] Frame #%lu (%s) FAILED after %lu ms: %s\n", frameCount, camWhy, tookMs, error);
     camForBottle = false;
     vision::release();
     return;
@@ -226,8 +239,12 @@ void finishCapture(bool ok) {
   if (vision::online.load()) {
     vision::submit(liveLen);  // the MQTT task publishes liveJpg, then frees it
     lastSubmitMs = millis();
+    VLOG("[VISION] Frame #%lu (%s): %u B from camera in %lu ms -> uploading as %s\n",
+         frameCount, camWhy, (unsigned)liveLen, tookMs, vision::wantedId.c_str());
   } else {
     vision::release();
+    VLOG("[VISION] Frame #%lu (%s): %u B from camera in %lu ms. AWS not connected, so it stays on the board.\n",
+         frameCount, camWhy, (unsigned)liveLen, tookMs);
   }
 }
 
@@ -242,11 +259,72 @@ void pollCapture() {
     size_t n = Serial2.read(chunk, avail < sizeof chunk ? avail : sizeof chunk);
     result = camReader.feed(chunk, n);
   }
+  if (result == CamFrameReader::DONE) return finishCapture(nullptr);
+  if (result == CamFrameReader::FAILED) return finishCapture(camReader.error());
+
+  static char timeout[96];
   unsigned long age = millis() - camStartMs;
-  if (result == CamFrameReader::BUSY &&
-      (age > CAM_FRAME_TIMEOUT_MS || (!camReader.started() && age > CAM_MARKER_TIMEOUT_MS)))
-    result = CamFrameReader::FAILED;
-  if (result != CamFrameReader::BUSY) finishCapture(result == CamFrameReader::DONE);
+  if (!camReader.started() && age > CAM_MARKER_TIMEOUT_MS) {
+    snprintf(timeout, sizeof timeout, "no reply from the camera in %lu ms (check its power and the TX/RX wires)",
+             CAM_MARKER_TIMEOUT_MS);
+    finishCapture(timeout);
+  } else if (age > CAM_FRAME_TIMEOUT_MS) {
+    snprintf(timeout, sizeof timeout, "frame cut off: got %u of %u B in %lu ms",
+             (unsigned)camReader.received(), (unsigned)camReader.length(), CAM_FRAME_TIMEOUT_MS);
+    finishCapture(timeout);
+  }
+}
+
+// Pulls a number out of the flat verdict JSON, e.g. jsonNumber(v, "water_y"). NAN if absent or null.
+float jsonNumber(const String& json, const char* key) {
+  String k = String("\"") + key + "\":";
+  int i = json.indexOf(k);
+  if (i < 0 || json.startsWith("null", i + k.length())) return NAN;
+  return json.substring(i + k.length()).toFloat();
+}
+
+String jsonText(const String& json, const char* key) {
+  String k = String("\"") + key + "\":\"";
+  int i = json.indexOf(k);
+  if (i < 0) return "";
+  i += k.length();
+  return json.substring(i, json.indexOf('"', i));
+}
+
+// Prints AWS connection changes and each verdict as it arrives.
+void logVision() {
+  static bool wasOnline = false;
+  bool online = vision::online.load();
+  if (online != wasOnline) {
+    wasOnline = online;
+    if (online) VLOG("[VISION] AWS IoT connected. Frames will upload.\n");
+    else VLOG("[VISION] AWS IoT disconnected. Frames are not uploaded until it reconnects.\n");
+  }
+
+  static uint32_t seenSeq = 0;
+  const String& v = vision::currentVerdict();
+  if (vision::verdictSeq == seenSeq) return;
+  seenSeq = vision::verdictSeq;
+  String status = jsonText(v, "status");
+  if (status == "pending" || status == "waiting_for_frame") return;
+
+  float secs = (millis() - lastSubmitMs) / 1000.0f;
+  String id = jsonText(v, "frame_id");
+  if (status == "ok") {
+    float y = jsonNumber(v, "water_y");
+    float pNone = jsonNumber(v, "p_no_visible_water") * 100.0f;
+    int h = 0, fs = v.indexOf("\"frame_size\":[");
+    if (fs >= 0) h = v.substring(v.indexOf(',', fs) + 1).toInt();
+    if (isnan(y))
+      VLOG("[VISION] Verdict %s: no visible water (%.0f%% sure), %.1f s after upload\n", id.c_str(), pNone, secs);
+    else
+      VLOG("[VISION] Verdict %s: waterline at row %.0f of %d px from the top (no-water chance %.1f%%), %.1f s after upload\n",
+           id.c_str(), y, h, pNone, secs);
+  } else if (status == "upload_unconfirmed") {
+    VLOG("[VISION] Verdict %s: AWS did not confirm the upload, so no answer is coming.\n", id.c_str());
+  } else {
+    VLOG("[VISION] Verdict %s: cloud reported %s (%s)\n", id.c_str(), status.c_str(), jsonText(v, "error").c_str());
+  }
 }
 
 // For code that talks to the camera directly (Serial Monitor commands): finish the frame first.
@@ -261,13 +339,27 @@ void waitCaptureIdle() {
 // previous verdict (VisionMqtt keeps only the newest frame's verdict, so overlapping would drop them).
 void scheduleCapture(unsigned long now) {
   if (camCapturing) return;
-  bool due;
-  if (camWanted) due = true;
-  else if (!vision::online.load()) due = false;
-  else if (obstaclePresent && cameraHealthy)
-    due = !vision::awaitingVerdict() || now - lastSubmitMs >= VISION_VERDICT_WAIT_MS;
-  else due = now - lastCamDoneMs >= VISION_IDLE_INTERVAL_MS;
-  if (due && startCapture()) camWanted = false;
+  bool due = false;
+  const char* why = "";
+  if (camWanted) {
+    due = true;
+    why = camWantedWhy;
+  } else if (!vision::online.load()) {
+    due = false;
+  } else if (obstaclePresent && cameraHealthy) {
+    bool waiting = vision::awaitingVerdict();
+    due = !waiting || now - lastSubmitMs >= VISION_VERDICT_WAIT_MS;
+    why = waiting ? "filling, verdict timed out" : "filling";
+  } else {
+    due = now - lastCamDoneMs >= VISION_IDLE_INTERVAL_MS;
+    why = "idle timer";
+  }
+  if (due && startCapture(why)) camWanted = false;
+}
+
+void requestFrame(const char* why) {
+  camWanted = true;
+  camWantedWhy = why;
 }
 
 // =========================================================================
@@ -335,7 +427,7 @@ void handleLiveJpg() {
 
 // Asks for a frame now instead of at the next scheduled time. Read the result from /verdict.
 void handleAnalyze() {
-  camWanted = true;
+  requestFrame("/analyze request");
   server.send(202, "application/json", "{\"status\":\"capture_queued\"}");
 }
 
@@ -460,7 +552,11 @@ void setup() {
   // Register HTTP Endpoints
   server.on("/", handleRoot);
   server.on("/latest.jpg", handleLatestJpg);
+  vision::logging.store(VISION_LOG);
   vision::begin(liveJpg);
+  Serial.printf("[VISION] Auto upload: a frame every %lu s with no bottle, back to back while filling. "
+                "Press V to hide or show these lines, A to upload a frame now.\n",
+                (unsigned long)(VISION_IDLE_INTERVAL_MS / 1000));
   server.on("/live.jpg", HTTP_GET, handleLiveJpg);
   server.on("/analyze", HTTP_POST, handleAnalyze);
   server.on("/verdict", HTTP_GET, []() {
@@ -484,7 +580,8 @@ void loop() {
 
   unsigned long now = millis();
 
-  // 0. Camera frames: read what has arrived, then start the next frame when it is due.
+  // 0. Camera frames: print news, read what has arrived, then start the next frame when it is due.
+  logVision();
   pollCapture();
   scheduleCapture(now);
 
@@ -531,7 +628,7 @@ void loop() {
     }
 
     // The next frame is the arrival photo: uploaded, and kept for the dashboard's snapshot.
-    camWanted = true;
+    requestFrame("bottle arrived");
     camForBottle = true;
   } else if (edge == CLOUD_BOTTLE_LEFT) {
     obstaclePresent = false;
@@ -675,6 +772,15 @@ void loop() {
       sessionWaterML = 0.0;
       Serial.println("[FLOW] Reset water mL to 0.");
     }
+    else if (key == 'v' || key == 'V') {
+      bool on = !vision::logging.load();
+      vision::logging.store(on);
+      Serial.printf("[VISION] Upload logs %s.\n", on ? "ON" : "OFF");
+    }
+    else if (key == 'a' || key == 'A') {
+      requestFrame("A key");
+      Serial.println("[VISION] Frame requested. It is taken as soon as the camera is free.");
+    }
     else if (key == '?') {
       Serial.println("\n=== COMMAND MENU ===");
       Serial.println(" P   : Ping Camera");
@@ -685,6 +791,8 @@ void loop() {
       Serial.println(" S   : Stop Pump");
       Serial.println(" T   : Tare Scale");
       Serial.println(" X   : Reset mL Counter");
+      Serial.println(" A   : Capture + upload a frame now");
+      Serial.println(" V   : Vision upload logs on/off");
       Serial.println("====================\n");
     }
   }

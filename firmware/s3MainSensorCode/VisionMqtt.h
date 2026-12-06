@@ -18,7 +18,9 @@ static size_t queuedLength;
 static char uploadId[32];
 static char awaiting[32];  // accessed only by the network task
 static String wantedId, verdict = "{\"status\":\"waiting_for_frame\"}";
+static uint32_t verdictSeq;                 // bumps each time `verdict` changes (loop task only)
 static std::atomic<bool> online{false};
+static std::atomic<bool> logging{true};     // [VISION] lines on the Serial Monitor
 
 static void onMessage(const char *topic, const char *payload, int size) {
   if (strcmp(topic, verdictTopic) || size < 2 || size >= (int)sizeof(Reply::json)) return;
@@ -45,7 +47,16 @@ static void network(void *) {
     strlcpy(awaiting, uploadId, sizeof awaiting);
     char topic[80];
     snprintf(topic, sizeof topic, "water/AWS01/frames/%s", uploadId);
-    if (!awsIotPublishBytes(topic, buffer, queuedLength)) {
+    unsigned long started = millis();
+    bool sent = awsIotPublishBytes(topic, buffer, queuedLength);
+    if (logging.load()) {
+      if (sent)
+        Serial.printf("[VISION] Sent frame %s to AWS (%u B in %lu ms). Waiting for the verdict...\n",
+                      uploadId, (unsigned)queuedLength, millis() - started);
+      else
+        Serial.printf("[VISION] Upload of frame %s FAILED (MQTT not connected or publish refused).\n", uploadId);
+    }
+    if (!sent) {
       Reply r{};
       snprintf(r.json, sizeof r.json, "{\"frame_id\":\"%s\",\"status\":\"upload_unconfirmed\"}", uploadId);
       xQueueOverwrite(replies, &r);
@@ -73,6 +84,7 @@ static void submit(size_t length) {
   wantedId = uploadId;
   queuedLength = length;
   verdict = "{\"frame_id\":\"" + wantedId + "\",\"status\":\"pending\"}";
+  verdictSeq++;
   xTaskNotifyGive(task);
 }
 
@@ -80,7 +92,10 @@ static const String &currentVerdict() {
   Reply reply;
   if (replies && xQueueReceive(replies, &reply, 0) == pdTRUE && wantedId.length()) {
     const String id = "\"frame_id\":\"" + wantedId + "\"";
-    if (strstr(reply.json, id.c_str())) verdict = reply.json;
+    if (strstr(reply.json, id.c_str())) {
+      verdict = reply.json;
+      verdictSeq++;
+    }
   }
   return verdict;
 }
