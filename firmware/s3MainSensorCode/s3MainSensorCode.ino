@@ -9,26 +9,29 @@
 // =========================================================================
 // 1. PIN DEFINITIONS (ESP32-WROOM)
 // =========================================================================
-#define DHTPIN 33                     // DHT11 / HW-507 Data
+#define DHTPIN 4                      // DHT11 / HW-507 Data
 #define DHTTYPE DHT11
+const int CAM_RX_PIN          = 16;   // Serial2 RX2 -> Connect to CAM U0T (TX)
+const int CAM_TX_PIN          = 17;   // Serial2 TX2 -> Connect to CAM U0R (RX)
 const int ULTRASONIC_TRIG_PIN = 21;   // HC-SR04 TRIG
 const int ULTRASONIC_ECHO_PIN = 22;   // HC-SR04 ECHO
 const int SENSOR_PIN_FLOW     = 19;   // YF-S401 Flow sensor yellow wire
 const int LOADCELL_DOUT_PIN   = 25;   // HX711 DT
 const int LOADCELL_SCK_PIN    = 26;   // HX711 SCK
-const int RELAY_PIN           = 27;   // 1-Channel 5V Relay IN
+const int RELAY_PIN           = 27;   // CW-025 1-Channel 5V Relay IN
 
 // =========================================================================
 // 2. TUNING & SAFETY THRESHOLDS
 // =========================================================================
-const bool  RELAY_ACTIVE_LOW    = true;   // true if relay H/L jumper is on 'L'
-const float START_MIN_CM        = 2.0;    // Ignore < 2 cm ultrasonic blind spot
-const float START_MAX_CM        = 12.0;   // Bottle detected threshold
-const float STOP_CLEAR_CM       = 15.0;   // Hysteresis clear threshold (+3 cm gap)
-const unsigned long MAX_FILL_MS = 20000;  // 20s hard safety timeout
-const float MAX_FILL_ML         = 500.0;  // 500 mL hard safety volume cap
-const float YFS401_FACTOR       = 98.0;   // 98 Hz = 1 L/min (5880 pulses/L)
-float CAL_FACTOR_GRAMS          = 420.0;  // Load cell calibration factor
+const bool  RELAY_ACTIVE_LOW     = false;  // CW-025 is Active-HIGH (HIGH = ON, LOW = OFF)
+const bool  ENABLE_SAFETY_CUTOFF = false;  // false = run continuously until bottle is removed
+const float START_MIN_CM         = 2.0;    // Ignore < 2 cm ultrasonic blind spot
+const float START_MAX_CM         = 12.0;   // Bottle detected threshold
+const float STOP_CLEAR_CM        = 15.0;   // Hysteresis clear threshold (+3 cm gap)
+const unsigned long MAX_FILL_MS  = 20000;  // 20s optional safety timeout
+const float MAX_FILL_ML          = 500.0;  // 500 mL optional safety volume cap
+const float YFS401_FACTOR        = 98.0;   // 98 Hz = 1 L/min (5880 pulses/L)
+float CAL_FACTOR_GRAMS           = 420.0;  // Load cell calibration factor
 
 DHT dht(DHTPIN, DHTTYPE);
 HX711 scale;
@@ -63,7 +66,8 @@ float currentMassGrams = 0.0;
 long currentMassRaw    = 0;
 
 // --- CAMERA STATE (Serial2: RX2=16, TX2=17) ---
-const size_t MAX_JPG     = 40000;
+// Increased buffer to 65000 bytes to cleanly hold high-quality VGA frames
+const size_t MAX_JPG     = 65000;
 uint8_t* latestBottleJpg = nullptr;
 size_t latestBottleLen   = 0;
 uint8_t* liveJpg         = nullptr;
@@ -84,8 +88,12 @@ void setPump(bool turnOn) {
   } else {
     digitalWrite(RELAY_PIN, turnOn ? HIGH : LOW);
   }
+
   if (turnOn) {
     pumpStartMs = millis();
+    if (pumpStartMs == 0) pumpStartMs = 1; // Reserve 0 for idle state
+  } else {
+    pumpStartMs = 0;
   }
 }
 
@@ -112,6 +120,10 @@ bool checkCameraStatus() {
     if (Serial2.available()) {
       response += (char)Serial2.read();
       if (response.indexOf("PONG") != -1) return true;
+      if (response.indexOf("CAM_INIT_FAIL") != -1) {
+        Serial.println("[DIAGNOSTIC] CAM replied: CAM_INIT_FAIL");
+        return false;
+      }
     }
   }
   return false;
@@ -126,7 +138,7 @@ bool requestPhotoFromCam(uint8_t* destBuf, size_t* destLen) {
   unsigned long start = millis();
   int match = 0;
   const char* hdr = "JPG!";
-  while (millis() - start < 3000) {
+  while (millis() - start < 3500) { // Increased timeout slightly for VGA transfers
     if (Serial2.available()) {
       char c = Serial2.read();
       if (c == hdr[match]) {
@@ -168,7 +180,7 @@ void handleRoot() {
 
   String html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
                 "<style>body{font-family:sans-serif;text-align:center;background:#111;color:#eee;padding:20px;}"
-                "img{width:260px;height:260px;object-fit:cover;border-radius:8px;border:2px solid #444;margin:10px 0;}"
+                "img{max-width:100%; width:480px; height:auto; object-fit:contain; border-radius:8px; border:2px solid #444; margin:10px 0;}"
                 ".card{background:#222;padding:12px 16px;border-radius:8px;margin:8px;border:1px solid #333;min-width:125px;}"
                 "button{padding:10px 16px;font-size:15px;border-radius:6px;cursor:pointer;background:#007bff;color:white;border:none;margin:5px;}</style></head><body>"
                 "<h2>Smart Water Dispenser (WROOM + Ultrasonic + Pump + AWS)</h2>"
@@ -267,15 +279,15 @@ void setup() {
   digitalWrite(RELAY_PIN, RELAY_ACTIVE_LOW ? HIGH : LOW);
   pinMode(RELAY_PIN, OUTPUT);
 
-  // Initialize ESP-32S CAM UART2
-  Serial2.begin(115200, SERIAL_8N1, 16, 17);
-  Serial2.setTimeout(2500);
+  // Initialize ESP32-CAM UART2 (RX2=16, TX2=17)
+  Serial2.begin(115200, SERIAL_8N1, CAM_RX_PIN, CAM_TX_PIN);
+  Serial2.setTimeout(3000); // Increased timeout for heavier VGA transfers
 
   latestBottleJpg = (uint8_t*)malloc(MAX_JPG);
   liveJpg         = (uint8_t*)malloc(MAX_JPG);
 
   // Initialize Sensors
-  dht.begin(DHTPIN);
+  dht.begin();
   pinMode(ULTRASONIC_TRIG_PIN, OUTPUT);
   digitalWrite(ULTRASONIC_TRIG_PIN, LOW);
   pinMode(ULTRASONIC_ECHO_PIN, INPUT);
@@ -306,6 +318,28 @@ void setup() {
   cameraHealthy = checkCameraStatus();
   cloudFaultIf("CAM_FAULT", !cameraHealthy, 5);
 
+  // =========================================================================
+  // AUTOMATIC VGA STARTUP HANDSHAKE
+  // =========================================================================
+  if (cameraHealthy) {
+    Serial.println("[STARTUP] Auto-initializing ESP32-CAM to VGA resolution ('4')...");
+    while (Serial2.available()) Serial2.read(); // Flush stale bytes
+    Serial2.write('4');                         // Sends VGA command to CAM
+
+    // Non-blocking serial printer helper to verify resolution confirmation
+    unsigned long startWait = millis();
+    while (millis() - startWait < 2500) {       // Wait up to 2.5 seconds
+      while (Serial2.available()) {
+        Serial.write(Serial2.read());
+      }
+    }
+    Serial.println("\n[STARTUP] VGA configuration complete.");
+  } else {
+    Serial.println("[STARTUP WARN] Camera offline, skipping auto-VGA setup.");
+  }
+
+  Serial.println("Type '?' in Serial Monitor for the command menu.");
+
   float testH = dht.readHumidity();
   float testT = dht.readTemperature();
   dhtHealthy = (!isnan(testH) && !isnan(testT));
@@ -328,11 +362,12 @@ void setup() {
 // =========================================================================
 void loop() {
   server.handleClient();
-  cloudLoop();
+  // cloudLoop(); // Uncomment when ready to enable AWS IoT Core keep-alive loop
 
   unsigned long now = millis();
 
   // 1. Poll HC-SR04 Ultrasonic every 100ms with Hysteresis (12cm ON / 15cm OFF)
+  static int clearStreak = 0;
   if (now - lastUltrasonicMs >= 100) {
     lastUltrasonicMs = now;
     currentDistanceCm = readUltrasonicCm();
@@ -340,10 +375,21 @@ void loop() {
     if (!rawInZone) {
       if (currentDistanceCm >= START_MIN_CM && currentDistanceCm <= START_MAX_CM) {
         rawInZone = true;
+        clearStreak = 0;
       }
     } else {
       if (currentDistanceCm < 0.0f || currentDistanceCm > STOP_CLEAR_CM) {
-        rawInZone = false;
+        clearStreak++;
+        // Require 2 clear readings (200ms) to ignore single-frame ultrasonic glitches
+        if (clearStreak >= 2) {
+          rawInZone = false;
+          if (pumpRunning) {
+            setPump(false);
+            Serial.println("[ULTRASONIC] Bottle removed -> PUMP OFF immediately.");
+          }
+        }
+      } else {
+        clearStreak = 0;
       }
     }
   }
@@ -373,13 +419,16 @@ void loop() {
     Serial.println("[ULTRASONIC] Bottle Removed -> PUMP OFF & LATCH RESET (AWS summary queued).");
   }
 
-  // 3. Hard Safety Cutoff (Time OR Volume)
-  if (pumpRunning) {
-    if ((now - pumpStartMs >= MAX_FILL_MS) || (sessionWaterML >= MAX_FILL_ML)) {
+  // 3. Optional Safety Cutoff (disabled when ENABLE_SAFETY_CUTOFF is false)
+  if (ENABLE_SAFETY_CUTOFF && pumpRunning && pumpStartMs > 0) {
+    unsigned long currentMs = millis();
+    unsigned long elapsedFillMs = (currentMs >= pumpStartMs) ? (currentMs - pumpStartMs) : 0;
+
+    if ((elapsedFillMs >= MAX_FILL_MS) || (sessionWaterML >= MAX_FILL_ML)) {
       setPump(false);
       bottleFullLatch = true;
       Serial.printf("[SAFETY] Cutoff triggered (%.1f mL / %lu ms) -> PUMP LOCKED OFF!\n",
-                    sessionWaterML, now - pumpStartMs);
+                    sessionWaterML, elapsedFillMs);
     }
   }
 
@@ -439,26 +488,82 @@ void loop() {
     }
   }
 
-  // 6. Serial Monitor Manual Commands ('c'=photo, 's'=stop pump, 't'=tare, 'r'=reset mL)
+  // 6. Enhanced Serial Monitor Commands (WROOM + Pass-Through to CAM)
   if (Serial.available()) {
     char key = Serial.read();
-    if (key == 'c' || key == 'C') {
+
+    // --- FORWARDED TO ESP32-CAM ---
+    if (key == 'p' || key == 'P') {
+      Serial.println("\n[WROOM] Sending Manual Ping to CAM...");
       cameraHealthy = checkCameraStatus();
       cloudFaultIf("CAM_FAULT", !cameraHealthy, 5);
-      if (cameraHealthy) requestPhotoFromCam(latestBottleJpg, &latestBottleLen);
-    } else if (key == 's' || key == 'S') {
+      if (cameraHealthy) {
+        Serial.println("[CAM -> WROOM] >>> PONG! Camera is online.");
+      } else {
+        Serial.println("[CAM -> WROOM] >>> NO RESPONSE / CAM OFFLINE!");
+      }
+    } 
+    else if (key == 'c' || key == 'C') {
+      Serial.println("\n[WROOM] Requesting Snapshot from CAM...");
+      if (requestPhotoFromCam(latestBottleJpg, &latestBottleLen)) {
+        cameraHealthy = true;
+        cloudFaultIf("CAM_FAULT", false, 5);
+        Serial.printf("[CAM -> WROOM] Success! Captured %u bytes.\n", (unsigned)latestBottleLen);
+      } else {
+        cloudFaultIf("CAM_FAULT", true, 5);
+        Serial.println("[CAM -> WROOM] Capture failed or timed out.");
+      }
+    }
+    else if (key == 'd' || key == 'D' || key == 'r' || key == 'R' || (key >= '1' && key <= '5')) {
+      Serial.printf("\n[WROOM] Forwarding '%c' to CAM...\n", key);
+      while (Serial2.available()) Serial2.read();
+      Serial2.write(key);
+
+      unsigned long startWait = millis();
+      unsigned long lastRx = millis();
+      bool gotData = false;
+
+      while (millis() - startWait < 2500) { // Increased wait for heavy resolution changes
+        while (Serial2.available()) {
+          Serial.write(Serial2.read());
+          lastRx = millis();
+          gotData = true;
+        }
+        if (gotData && (millis() - lastRx > 150)) break;
+      }
+      if (!gotData) {
+        Serial.println("[WROOM] No reply from CAM.");
+      }
+    }
+
+    // --- LOCAL WROOM COMMANDS ---
+    else if (key == 's' || key == 'S') {
       setPump(false);
       bottleFullLatch = true;
       Serial.println("[MANUAL] Pump stopped & locked.");
-    } else if (key == 't' || key == 'T') {
+    } 
+    else if (key == 't' || key == 'T') {
       if (scale.is_ready()) {
         scale.tare();
         Serial.println("[SCALE] Tared to 0.0 g!");
       }
-    } else if (key == 'r' || key == 'R') {
+    } 
+    else if (key == 'x' || key == 'X') {
       totalWaterML = 0.0;
       sessionWaterML = 0.0;
       Serial.println("[FLOW] Reset water mL to 0.");
+    }
+    else if (key == '?') {
+      Serial.println("\n=== COMMAND MENU ===");
+      Serial.println(" P   : Ping Camera");
+      Serial.println(" C   : Take Photo");
+      Serial.println(" D   : Cam Diagnostics");
+      Serial.println(" R   : Cam Resolution Menu");
+      Serial.println(" 1-5 : Set Cam Resolution");
+      Serial.println(" S   : Stop Pump");
+      Serial.println(" T   : Tare Scale");
+      Serial.println(" X   : Reset mL Counter");
+      Serial.println("====================\n");
     }
   }
 }
