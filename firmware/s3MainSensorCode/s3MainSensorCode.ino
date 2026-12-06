@@ -83,11 +83,11 @@ float currentMassGrams = 0.0;
 long currentMassRaw    = 0;
 
 // --- CAMERA STATE (Serial2: RX2=16, TX2=17) ---
-// Increased buffer to 65000 bytes to cleanly hold high-quality VGA frames
-const size_t MAX_JPG     = 65000;
-uint8_t* latestBottleJpg = nullptr;
-size_t latestBottleLen   = 0;
-uint8_t* liveJpg         = nullptr;  // upload buffer, shared with the MQTT task through vision::acquire()
+// One frame buffer only. This board has no PSRAM, and the TLS connection to AWS needs ~45 KB of heap
+// on top of Wi-Fi; two 65 KB buffers left too little ("PEM - Failed to allocate memory").
+// Must match MAX_JPEG_BYTES in camModule.ino: the camera re-encodes or refuses anything larger.
+const size_t MAX_JPG     = 40000;
+uint8_t* liveJpg         = nullptr;  // latest frame; shared with the MQTT task through vision::acquire()
 size_t liveLen           = 0;
 bool cameraHealthy       = false;
 
@@ -97,7 +97,6 @@ bool cameraHealthy       = false;
 CamFrameReader camReader;
 bool camCapturing          = false;  // a frame is arriving on Serial2; nothing else may use Serial2
 bool camWanted             = false;  // capture as soon as possible (bottle arrival, /analyze)
-bool camForBottle          = false;  // also keep the next frame as the dashboard's bottle snapshot
 bool liveValid             = false;  // liveJpg holds a complete frame
 unsigned long camStartMs   = 0;
 unsigned long lastCamDoneMs = 0;
@@ -161,45 +160,18 @@ bool checkCameraStatus() {
   return false;
 }
 
-bool requestPhotoFromCam(uint8_t* destBuf, size_t* destLen) {
-  if (!destBuf) return false;
-  while (Serial2.available()) Serial2.read();
-
-  Serial2.write('C');
-
-  unsigned long start = millis();
-  int match = 0;
-  const char* hdr = "JPG!";
-  while (millis() - start < 3500) { // Increased timeout slightly for VGA transfers
-    if (Serial2.available()) {
-      char c = Serial2.read();
-      if (c == hdr[match]) {
-        match++;
-        if (match == 4) break;
-      } else {
-        match = (c == hdr[0]) ? 1 : 0;
-      }
-    }
-  }
-  if (match != 4) return false;
-
-  uint32_t imgSize = 0;
-  if (Serial2.readBytes((uint8_t*)&imgSize, 4) != 4) return false;
-  if (imgSize == 0 || imgSize > MAX_JPG) return false;
-
-  size_t got = Serial2.readBytes(destBuf, imgSize);
-  if (got != imgSize) return false;
-
-  *destLen = imgSize;
-  return true;
-}
-
 void sendJpeg(const uint8_t* buf, size_t len) {
   server.sendHeader("Cache-Control", "no-store, no-cache, must-revalidate");
   server.send_P(200, "image/jpeg", (const char*)buf, len);
 }
 
 #define VLOG(...) do { if (vision::logging.load()) Serial.printf(__VA_ARGS__); } while (0)
+
+// The TLS handshake to AWS needs roughly 45 KB free, including one block of at least ~17 KB.
+void logHeap(const char* when) {
+  VLOG("[VISION] Memory %s: %u KB free, largest block %u KB\n", when,
+       (unsigned)(ESP.getFreeHeap() / 1024), (unsigned)(ESP.getMaxAllocHeap() / 1024));
+}
 
 // Starts reading one frame into liveJpg. Returns false if a capture is running or the MQTT task
 // is still uploading the previous frame from liveJpg.
@@ -225,17 +197,11 @@ void finishCapture(const char* error) {
   cloudFaultIf("CAM_FAULT", error != nullptr, 5);
   if (error) {
     VLOG("[VISION] Frame #%lu (%s) FAILED after %lu ms: %s\n", frameCount, camWhy, tookMs, error);
-    camForBottle = false;
     vision::release();
     return;
   }
   liveLen = camReader.length();
   liveValid = true;
-  if (camForBottle) {
-    memcpy(latestBottleJpg, liveJpg, liveLen);
-    latestBottleLen = liveLen;
-    camForBottle = false;
-  }
   if (vision::online.load()) {
     vision::submit(liveLen);  // the MQTT task publishes liveJpg, then frees it
     lastSubmitMs = millis();
@@ -295,10 +261,18 @@ String jsonText(const String& json, const char* key) {
 void logVision() {
   static bool wasOnline = false;
   bool online = vision::online.load();
+  static unsigned long lastWaitLog = 0;
   if (online != wasOnline) {
     wasOnline = online;
     if (online) VLOG("[VISION] AWS IoT connected. Frames will upload.\n");
     else VLOG("[VISION] AWS IoT disconnected. Frames are not uploaded until it reconnects.\n");
+    logHeap(online ? "after connecting" : "after disconnecting");
+    lastWaitLog = millis();
+  } else if (!online && millis() - lastWaitLog >= 30000) {
+    lastWaitLog = millis();
+    VLOG("[VISION] Still not connected to AWS IoT (Wi-Fi %s).\n",
+         WiFi.status() == WL_CONNECTED ? "up" : "down");
+    logHeap("now");
   }
 
   static uint32_t seenSeq = 0;
@@ -389,12 +363,12 @@ void handleRoot() {
                   "<div class='card'>Humidity<br><b style='font-size:22px; color:#00d2fc;'>" + (isnan(airHumidity) ? "N/A" : String(airHumidity, 1) + "%") + "</b></div>"
                   "<div class='card'>Temp<br><b style='font-size:22px; color:#ff7b00;'>" + (isnan(airTemp) ? "N/A" : String(airTemp, 1) + "&deg;C") + "</b></div>"
                 "</div>"
-                "<h3>Latest Bottle Snapshot</h3>";
+                "<h3>Latest Camera Frame</h3>";
 
-  if (latestBottleLen == 0) {
+  if (!liveValid) {
     html += "<p style='color:#888;'>No photo captured yet.</p>";
   } else {
-    html += "<img src='/latest.jpg?t=" + String(millis()) + "'><br>";
+    html += "<img src='/live.jpg?t=" + String(millis()) + "'><br>";
   }
 
   html += "<button onclick=\"location.reload()\">Refresh</button>"
@@ -407,15 +381,8 @@ void handleRoot() {
   server.send(200, "text/html", html);
 }
 
-void handleLatestJpg() {
-  if (latestBottleLen == 0) {
-    server.send(404, "text/plain", "No snapshot captured yet!");
-    return;
-  }
-  sendJpeg(latestBottleJpg, latestBottleLen);
-}
-
 // The most recent frame the station captured (and uploaded). It never starts a capture of its own.
+// /latest.jpg is the same frame: the board keeps only one.
 void handleLiveJpg() {
   if (camCapturing) waitCaptureIdle();  // liveJpg is half-written until the frame completes
   if (!liveValid) {
@@ -483,12 +450,12 @@ void setup() {
   // Initialize ESP32-CAM UART2 (RX2=16, TX2=17)
   // The default 256-byte receive buffer fills in ~22 ms at 115200 baud; loop() can be busy longer
   // (HX711, DHT, web page) while a frame is arriving, so give it room. Must come before begin().
-  Serial2.setRxBufferSize(8192);
+  Serial2.setRxBufferSize(4096);  // ~350 ms of camera data
   Serial2.begin(115200, SERIAL_8N1, CAM_RX_PIN, CAM_TX_PIN);
   Serial2.setTimeout(3000); // Increased timeout for heavier VGA transfers
 
-  latestBottleJpg = (uint8_t*)malloc(MAX_JPG);
-  liveJpg         = (uint8_t*)malloc(MAX_JPG);
+  liveJpg = (uint8_t*)malloc(MAX_JPG);
+  if (!liveJpg) Serial.println("[VISION] ERROR: no memory for the camera frame buffer.");
 
   // Initialize Sensors
   dht.begin();
@@ -551,13 +518,14 @@ void setup() {
 
   // Register HTTP Endpoints
   server.on("/", handleRoot);
-  server.on("/latest.jpg", handleLatestJpg);
   vision::logging.store(VISION_LOG);
   vision::begin(liveJpg);
   Serial.printf("[VISION] Auto upload: a frame every %lu s with no bottle, back to back while filling. "
                 "Press V to hide or show these lines, A to upload a frame now.\n",
                 (unsigned long)(VISION_IDLE_INTERVAL_MS / 1000));
+  logHeap("after setup");
   server.on("/live.jpg", HTTP_GET, handleLiveJpg);
+  server.on("/latest.jpg", HTTP_GET, handleLiveJpg);
   server.on("/analyze", HTTP_POST, handleAnalyze);
   server.on("/verdict", HTTP_GET, []() {
     server.sendHeader("Cache-Control", "no-store");
@@ -627,9 +595,7 @@ void loop() {
       Serial.println("[PUMP] Started filling.");
     }
 
-    // The next frame is the arrival photo: uploaded, and kept for the dashboard's snapshot.
-    requestFrame("bottle arrived");
-    camForBottle = true;
+    requestFrame("bottle arrived");  // photograph the new bottle right away
   } else if (edge == CLOUD_BOTTLE_LEFT) {
     obstaclePresent = false;
     setPump(false);
@@ -709,7 +675,7 @@ void loop() {
   // 6. Enhanced Serial Monitor Commands (WROOM + Pass-Through to CAM)
   if (Serial.available()) {
     char key = Serial.read();
-    if (key && strchr("pPcCdDrR12345", key)) waitCaptureIdle();  // these keys talk to the camera
+    if (key && strchr("pPdDrR12345", key)) waitCaptureIdle();  // these keys talk to the camera directly
 
     // --- FORWARDED TO ESP32-CAM ---
     if (key == 'p' || key == 'P') {
@@ -723,15 +689,8 @@ void loop() {
       }
     } 
     else if (key == 'c' || key == 'C') {
-      Serial.println("\n[WROOM] Requesting Snapshot from CAM...");
-      if (requestPhotoFromCam(latestBottleJpg, &latestBottleLen)) {
-        cameraHealthy = true;
-        cloudFaultIf("CAM_FAULT", false, 5);
-        Serial.printf("[CAM -> WROOM] Success! Captured %u bytes.\n", (unsigned)latestBottleLen);
-      } else {
-        cloudFaultIf("CAM_FAULT", true, 5);
-        Serial.println("[CAM -> WROOM] Capture failed or timed out.");
-      }
+      requestFrame("C key");
+      Serial.println("[WROOM] Photo requested. The [VISION] Frame line shows the result.");
     }
     else if (key == 'd' || key == 'D' || key == 'r' || key == 'R' || (key >= '1' && key <= '5')) {
       Serial.printf("\n[WROOM] Forwarding '%c' to CAM...\n", key);

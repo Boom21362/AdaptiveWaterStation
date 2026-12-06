@@ -35,10 +35,17 @@ static void onMessage(const char *topic, const char *payload, int size) {
 static void network(void *) {
   awsIotOnMessage(onMessage);
   awsIotSubscribe(verdictTopic);
+  uint32_t lastBegin = millis();
   for (;;) {
     if (!awsIotStarted()) {
-      awsIotBegin("AWS01", WIFI_SSID, WIFI_PASSWORD, AWS_IOT_ENDPOINT,
-                  AWS_CERT_CA, AWS_CERT_CRT, AWS_CERT_PRIVATE);
+      // setup()'s cloudBegin already started Wi-Fi with auto-reconnect. Starting it again while it is
+      // still connecting only fails with "wifi:sta is connecting, cannot set config", so wait for it,
+      // restarting Wi-Fi at most once a minute in case its own retries have stopped.
+      if (WiFi.status() == WL_CONNECTED || WiFi.getMode() == WIFI_MODE_NULL || millis() - lastBegin > 60000) {
+        lastBegin = millis();
+        awsIotBegin("AWS01", WIFI_SSID, WIFI_PASSWORD, AWS_IOT_ENDPOINT,
+                    AWS_CERT_CA, AWS_CERT_CRT, AWS_CERT_PRIVATE);
+      }
       if (!awsIotStarted()) vTaskDelay(pdMS_TO_TICKS(5000));
     }
     awsIotLoop();
