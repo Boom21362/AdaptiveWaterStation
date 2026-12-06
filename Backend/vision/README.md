@@ -13,10 +13,16 @@ ESP32 --MQTT--> IoT rule --> SQS --> worker (stripe-lab EC2) --> SageMaker Water
 `firmware/s3MainSensorCode` captures and uploads frames by itself once it is connected to AWS IoT:
 
 - With no bottle, it sends one frame every 10 s (`VISION_IDLE_INTERVAL_MS`), so the public `live.jpg` stays fresh.
-- When a bottle arrives, it sends a frame at once. That frame is also kept as the dashboard's bottle snapshot.
+- When a bottle arrives, it sends a frame at once.
 - While a bottle is present, frames go back to back. Each one is sent after the previous frame's verdict arrives, or after 5 s (`VISION_VERDICT_WAIT_MS`).
 
 Override either interval with a `#define` in `secrets.h`. A frame takes 1 to 3 s to cross the camera's 115200-baud UART. `loop()` reads it a chunk at a time, so the ultrasonic check that stops the pump when the bottle is removed keeps running during the transfer. `CamFrameReader.h` holds that parser. Its PC test is `firmware/s3MainSensorCode/test/cam_frame_reader_test.cpp`.
+
+The board keeps one 40 KB frame buffer, the camera's own limit. This ESP32 has no PSRAM, and two 65 KB buffers left too little memory for the TLS connection to AWS. `/live.jpg`, `/latest.jpg` and the board's web page all show the latest frame.
+
+`loop()` runs StationCloud's `cloudLoop()`, which owns the AWS IoT connection, sends station telemetry and receives verdicts. Frame uploads (~1 s each) run on a separate task. A mutex lets only one of them use the MQTT client at a time; while an upload holds it, `loop()` skips `cloudLoop()` for that pass. While AWS is unreachable, each reconnect attempt (about every 5 s) pauses `loop()` for a few seconds, as StationCloud always did.
+
+The Serial Monitor shows `[VISION]` lines for each frame, upload and verdict, and free memory. `V` hides or shows them, and `A` or `C` takes a frame now.
 
 | Interface | Use |
 | --- | --- |

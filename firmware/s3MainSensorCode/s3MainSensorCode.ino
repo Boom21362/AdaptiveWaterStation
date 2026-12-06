@@ -450,7 +450,7 @@ void setup() {
   // Initialize ESP32-CAM UART2 (RX2=16, TX2=17)
   // The default 256-byte receive buffer fills in ~22 ms at 115200 baud; loop() can be busy longer
   // (HX711, DHT, web page) while a frame is arriving, so give it room. Must come before begin().
-  Serial2.setRxBufferSize(4096);  // ~350 ms of camera data
+  Serial2.setRxBufferSize(8192);  // ~700 ms of camera data; cloudLoop() can wait ~0.3 s for an AWS ack
   Serial2.begin(115200, SERIAL_8N1, CAM_RX_PIN, CAM_TX_PIN);
   Serial2.setTimeout(3000); // Increased timeout for heavier VGA transfers
 
