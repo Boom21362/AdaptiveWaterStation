@@ -1,3 +1,5 @@
+'use strict';
+
 function bad(message) {return Object.assign(new Error(message),{status:400});}
 function bound(value, end) {
   if(value === null) return null;

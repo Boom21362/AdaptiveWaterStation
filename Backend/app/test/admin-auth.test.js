@@ -6,8 +6,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {once} = require('node:events');
 const {PGlite} = require('@electric-sql/pglite');
-const createHandler = require('../api.cjs');
-const {hashPassword} = require('../password.cjs');
+const createHandler = require('../api.js');
+const {hashPassword} = require('../utils/password.js');
 
 const adminA = 'admin-a@example.test';
 const adminB = 'admin-b@example.test';

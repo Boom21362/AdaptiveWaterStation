@@ -31,7 +31,7 @@ Generate a password hash from `Backend/app` in a private terminal using Bash. Th
 
 ```bash
 read -rsp 'New admin password: ' admin_password; printf '\n'
-printf '%s' "$admin_password" | node password.cjs
+printf '%s' "$admin_password" | node scripts/hash-password.js
 unset admin_password
 ```
 

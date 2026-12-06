@@ -31,3 +31,8 @@ Password/
 .DS_Store
 Thumbs.db
 *.log
+
+/Backend/app(old)/
+/Backend/app-backup-*/
+/app-release.tgz
+/Convert-BackendCjsToJs.ps1
