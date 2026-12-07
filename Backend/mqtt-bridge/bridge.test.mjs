@@ -18,8 +18,42 @@ const fetchImpl=async(url,options)=>{
 await assert.rejects(()=>forward(data,{fetchImpl,seen}),/BRIDGE_API_KEY/);
 assert.equal((await forward(data,{fetchImpl,seen,bridgeKey})).sample_id,'16');
 assert.equal((await forward(data,{fetchImpl,seen,bridgeKey})).skipped,true);assert.equal(posts,1);
-const failureSeen=new Set();let attempts=0;
-await assert.rejects(()=>forward(data,{seen:failureSeen,bridgeKey,fetchImpl:async()=>{attempts++;throw new Error('ambiguous timeout');}}),/timeout/);
-assert.equal((await forward(data,{seen:failureSeen,fetchImpl,bridgeKey})).skipped,true);assert.equal(attempts,1);
-console.log('PASS MQTT-to-HTTP mapping, original JSON preservation, confirmation by POST response, invalid input, session duplicate suppression, no ambiguous automatic retry.');
+const retrySeen = new Set();
+let attempts = 0;
+const retryOptions = {
+  seen: retrySeen,
+  bridgeKey,
+  maxAttempts: 2,
+  retryDelayMs: 0,
+  fetchImpl: async () => {
+    attempts++;
+    if (attempts === 1) throw new Error('ambiguous timeout');
+
+    return new Response(JSON.stringify({
+      stored: true,
+      duplicate: true,
+      sample: {sample_id: '16', device_id: original.node_id},
+    }), {status: 200});
+  },
+};
+
+const retried = await forward(data, retryOptions);
+assert.equal(retried.stored, true);
+assert.equal(retried.duplicate, true);
+assert.equal((await forward(data, retryOptions)).skipped, true);
+assert.equal(attempts, 2);
+
+const withoutIdentity = Buffer.from(JSON.stringify({...original, boot_id: undefined}));
+let unkeyedAttempts = 0;
+await assert.rejects(() => forward(withoutIdentity, {
+  bridgeKey,
+  retryDelayMs: 0,
+  fetchImpl: async () => {
+    unkeyedAttempts++;
+    throw new Error('ambiguous timeout');
+  },
+}), /timeout/);
+assert.equal(unkeyedAttempts, 1);
+
+console.log('PASS mapping, POST confirmation, session duplicate suppression, keyed retry, and no retry without identity.');
 console.log('All requests simulated locally. No MQTT connection or cloud writes.');

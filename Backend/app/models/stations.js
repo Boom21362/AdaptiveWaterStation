@@ -139,4 +139,22 @@ async function fillSessions(pool, adminId, id, range, {limit, offset}) {
   return rows;
 }
 
-module.exports = {list, find, update, usage, currentState, refills, fillSessions};
+async function getSensorStatus(pool, adminId, stationId) {
+  const { rows } = await pool.query(`
+    SELECT sc.device_id, sc.channel_key, sc.name, sc.status,
+           sc.reported_at AS last_seen_at
+    FROM sensor_channel AS sc
+    JOIN device AS d ON d.device_id = sc.device_id
+    WHERE d.dispenser_id = $2
+      AND EXISTS (
+        SELECT 1
+        FROM dashboard_admin_station AS das
+        WHERE das.admin_id = $1 AND das.dispenser_id = d.dispenser_id
+      )
+    ORDER BY sc.device_id, sc.channel_key
+  `, [adminId, stationId]);
+
+  return { sensors: rows };
+}
+
+module.exports = {list, find, update, usage, currentState, refills, fillSessions, getSensorStatus};

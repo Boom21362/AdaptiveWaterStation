@@ -1,6 +1,6 @@
 'use strict';
 
-const stationPath = /^\/api\/stations\/(\d+)(?:\/(dashboard|analytics|tank|fill-sessions|refills))?$/;
+const stationPath = /^\/api\/stations\/(\d+)(?:\/(dashboard|analytics|tank|fill-sessions|refills|sensors))?$/;
 
 function match(method, path) {
   if (method === 'GET' && path === '/api/stations') return {action: 'list'};

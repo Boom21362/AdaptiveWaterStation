@@ -40,8 +40,8 @@ async function drain(){
       try{
         const result=await forward(bytes,{apiBase:cfg.api_base||'https://api.embed-project.thiraphatpp.com',bridgeKey,seen});
         if(result.skipped)console.log('[bridge] SKIP seen identity (session-only cache)');
-        else console.log(`[bridge] DB SAVED + READ BACK device=${result.device_id} sample=${result.sample_id} received=${result.received_at}`);
-      }catch(error){console.error('[bridge] NOT CONFIRMED:',error.message,'No automatic HTTP retry.');}
+        else console.log(`[bridge] DB SAVED device=${result.device_id} sample=${result.sample_id} received=${result.received_at}`);
+      }catch(error){console.error('[bridge] NOT CONFIRMED:',error.message,'Forwarding failed after configured retries.');}
     }
   }finally{working=false;}
 }
