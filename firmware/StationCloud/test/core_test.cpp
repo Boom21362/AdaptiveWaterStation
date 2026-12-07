@@ -172,7 +172,7 @@ int main() {
   R.flowPulses = 2911;
   R.tempC = 27.0;
   R.humidityPct = 60.25;
-  R.tankLevelRaw = 3170;
+  R.tankLevelPct = 42.5;
   strcpy(n.fwState, "FILLING");
   emit(n, "node-01");
 

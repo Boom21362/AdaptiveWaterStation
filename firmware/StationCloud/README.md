@@ -86,7 +86,9 @@ void loop() {
 | `cloudSetClimate(tempC, humidityPct)` | gateway `temp_c`, `humidity_pct`. A `NAN` also adds `SHT_FAULT` to `diag.faults` until a good reading | With the next heartbeat |
 | `cloudSetState(CLOUD_STANDBY / CLOUD_DISPENSING / CLOUD_ERROR)` | node `state`: the dashboard badge | At once, if it changed |
 | `cloudSetValve(open)` | node `valve_open` | At once, if it changed |
-| `cloudSetDistance(mm, status)`, `cloudSetMass(grams, raw)`, `cloudSetFlowPulses(n)`, `cloudSetTankLevel(adc)` | the other node readings, for when those sensors exist | With the next node sample, every 1 s |
+| `cloudSetDistance(mm, status)`, `cloudSetMass(grams, raw)`, `cloudSetFlowPulses(n)` | the other node readings, for when those sensors exist | With the next node sample, every 1 s |
+
+Call `cloudSetTankLevel(levelPct)` with the percentage from the sensor. For example, `cloudSetTankLevel(42.5f)` publishes `readings.tank_level_pct` with value `42.5` on the next node sample. Values outside 0 to 100 and `NAN` produce `null`. This replaces the former ADC input and `tank_level_raw` field.
 
 **Things that happen** (events). They are never dropped from the buffer.
 
