@@ -75,10 +75,7 @@ export default function StationManagementPage() {
             const name = String(
               station.name ?? station.station_name ?? (id || "Unnamed station"),
             );
-            const location = String(
-              station.location ?? "Location not provided",
-            );
-            const operation = station.operation_status;
+            const location = String(station.location ?? station.address ?? "Location not provided");
             const seen = station.last_seen_at;
             return (
               <article className="panel station-card" key={id || index}>
@@ -89,13 +86,7 @@ export default function StationManagementPage() {
                     </div>
                     <div className="station-name-line">
                       <h3>{name}</h3>
-                      {typeof operation === "string" && (
-                        <span
-                          className={`status-pill ${["DISPENSING", "STANDBY"].includes(operation) ? "status-online" : "status-offline"}`}
-                        >
-                          {operation.replaceAll("_", " ")}
-                        </span>
-                      )}
+                      <span className="status-pill status-active">Active</span>
                     </div>
                     <div className="location">
                       <MapPin size={11} />

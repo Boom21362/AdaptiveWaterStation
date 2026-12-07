@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { Activity, ChevronRight, Droplet, Gauge, RefreshCw, Save } from "lucide-react";
+import { Activity, ChevronRight, Gauge, RefreshCw, Save } from "lucide-react";
 import { PageHeading } from "@/components/AppShell";
 import { AlertManager } from "@/components/AlertManager";
 import { DataChart } from "@/components/DataChart";
@@ -56,15 +56,12 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
       readApiJson(`/api/backend/api/devices?station_id=${encodedId}`).catch(() => ({} as JsonObject)),
     ]);
     const sensors = Array.isArray(sensorData.sensors) ? sensorData.sensors.map(asObject) : [];
-    const telemetryDeviceId = String(sensors.find(sensor => sensor.device_id)?.device_id ?? "");
-    const telemetry = telemetryDeviceId
-      ? await readApiJson(`/api/backend/api/telemetry?device_id=${encodeURIComponent(telemetryDeviceId)}&limit=1`).catch(() => ({} as JsonObject))
-      : {};
+    const telemetry = await readApiJson(`/api/backend/api/telemetry?station_id=${encodedId}&limit=10`).catch(() => ({} as JsonObject));
     const samples = Array.isArray(telemetry.samples) ? telemetry.samples.map(asObject) : [];
     return {
       ...sensorData,
       devices: Array.isArray(deviceData.devices) ? deviceData.devices.map(asObject) : [],
-      session_sample: samples[0] ?? null,
+      telemetry_samples: samples,
     };
   }, [id]);
 
@@ -518,21 +515,26 @@ function SensorStatus({ data, updatedAt }: { data: JsonObject; updatedAt: string
   });
   const devices = Array.isArray(data.devices) ? data.devices.map(asObject) : [];
   const stationReadings = asObject(data.station_readings);
-  const state = String(stationReadings.state ?? "").toUpperCase();
-  const rawState = stationReadings.state;
+  const telemetrySamples = Array.isArray(data.telemetry_samples) ? data.telemetry_samples.map(asObject).slice(0, 10) : [];
+  const latestTelemetryReading = (key: string) => {
+    for (const item of telemetrySamples) {
+      const value = asObject(asObject(item.raw_payload).readings)[key];
+      if (value !== null && value !== undefined && value !== "") return value;
+    }
+    return undefined;
+  };
+  const latestValve = latestTelemetryReading("valve_open");
+  const valve = parseValveState(latestValve) ?? parseValveState(stationReadings.valve_open);
+  const rawState = latestTelemetryReading("state") ?? stationReadings.state ?? (valve === true ? "DISPENSING" : undefined);
   const dispenseStatus = rawState === null || rawState === undefined || rawState === "" ? "—" : String(rawState).replaceAll("_", " ");
-  const valve = stationReadings.valve_open;
   const valveStatus = valve === null || valve === undefined ? "—" : typeof valve === "boolean" ? (valve ? "Open" : "Closed") : String(valve);
-  const sample = asObject(data.session_sample);
-  const readings = asObject(asObject(sample.raw_payload).readings);
-  const bottleCount = readings.mass_raw;
   return (
     <>
       <section className="sensor-status-overview">
-        <article className={`sensor-overview-card dispense-status-card ${state === "DISPENSING" ? "dispensing" : ""}`}>
+        <article className={`sensor-overview-card dispense-status-card ${valve === true ? "dispensing" : ""}`}>
           <span>Station state</span>
           <strong>{dispenseStatus}</strong>
-          {state === "DISPENSING" && (
+          {valve === true && (
             <div className="water-flow-indicator" role="status">
               <span className="water-flow-track">
                 <i />
@@ -554,13 +556,25 @@ function SensorStatus({ data, updatedAt }: { data: JsonObject; updatedAt: string
           {uniqueSensors.map((sensor, index) => {
             const channel = String(sensor.channel_key ?? "");
             const device = devices.find(item => String(item.device_id) === String(sensor.device_id));
-            const latest = asObject(asObject(device?.readings)[channel]);
+            const readingKeys = sensorReadingKeys(channel, String(sensor.name ?? ""));
+            const deviceReadings = asObject(device?.readings);
+            const deviceReadingKey = Object.keys(deviceReadings).find(key => readingKeys.includes(normalizeReadingKey(key)));
+            const deviceLatest = asObject(deviceReadingKey ? deviceReadings[deviceReadingKey] : undefined);
+            const historySample = telemetrySamples.find(item => {
+              if (String(item.device_id ?? "") !== String(sensor.device_id ?? "")) return false;
+              const readings = asObject(asObject(item.raw_payload).readings);
+              return Object.keys(readings).some(key => readingKeys.includes(normalizeReadingKey(key)));
+            });
+            const historyReadings = asObject(asObject(historySample?.raw_payload).readings);
+            const historyKey = Object.keys(historyReadings).find(key => readingKeys.includes(normalizeReadingKey(key)));
+            const reading = deviceLatest.value ?? (historyKey ? historyReadings[historyKey] : undefined);
+            const latestSampleId = deviceLatest.sample_id ?? historySample?.sample_id ?? device?.latest_sample_id;
+            const latestReceivedAt = deviceLatest.received_at ?? historySample?.received_at ?? device?.latest_received_at;
             const rawStatus = sensor.status;
             const status = rawStatus === null || rawStatus === undefined || rawStatus === "" ? "—" : String(rawStatus);
             const normalized = status.toLowerCase();
             const statusClass = normalized === "online" || normalized === "active" ? "status-online" : normalized === "offline" || normalized === "error" ? "status-offline" : "";
-            const seen = sensor.last_seen_at ?? latest.received_at;
-            const reading = latest.value;
+            const seen = sensor.last_seen_at ?? latestReceivedAt;
             const suffix = channel === "temp_c" ? " °C" : channel === "humidity_pct" ? " %" : channel === "flow_pulse_count" ? " pulses" : "";
             return (
               <article className="device-row sensor-status-row" key={`${sensor.device_id}-${channel}-${index}`}>
@@ -578,11 +592,11 @@ function SensorStatus({ data, updatedAt }: { data: JsonObject; updatedAt: string
                 </div>
                 <div className="device-row-meta">
                   <span>Latest reading</span>
-                  <strong>{reading === null || reading === undefined ? "—" : `${String(reading)}${suffix}`}</strong>
+                  <strong>{reading === null || reading === undefined ? "—" : `${formatTelemetryValue(reading)}${suffix}`}</strong>
                 </div>
                 <div className="device-row-meta">
                   <span>Latest sample</span>
-                  <strong>{String(latest.sample_id ?? "—")}</strong>
+                  <strong>{String(latestSampleId ?? "—")}</strong>
                 </div>
                 <div className="device-row-meta">
                   <span>Last seen</span>
@@ -598,17 +612,89 @@ function SensorStatus({ data, updatedAt }: { data: JsonObject; updatedAt: string
           <div>—</div>
         </div>
       )}
-      <section className="session-count-panel">
-        <Droplet size={20} />
-        <div className="session-count-copy">
-          <strong>Water bottles in this session</strong>
+      <section className="panel telemetry-history-panel">
+        <div className="panel-title-row">
+          <div>
+            <div className="panel-title">Recent sensor readings</div>
+            <div className="panel-caption">Latest 10 telemetry records from this station</div>
+          </div>
         </div>
-        <div className="session-count-value">
-          <strong>{bottleCount === null || bottleCount === undefined ? "—" : formatNumber(bottleCount)}</strong>
-          <span>bottles</span>
-        </div>
+        {telemetrySamples.length ? (
+          <div className="table-wrap">
+            <table className="telemetry-history-table">
+              <thead>
+                <tr><th>Time</th><th>Device</th><th>Event</th><th>Readings</th></tr>
+              </thead>
+              <tbody>
+                {telemetrySamples.map((item, index) => {
+                  const payload = asObject(item.raw_payload);
+                  const itemReadings = asObject(payload.readings);
+                  const event = asObject(payload.event);
+                  const readingEntries = Object.entries(itemReadings);
+                  const eventLabel = [event.type, event.stop_reason].filter(value => typeof value === "string").join(" · ");
+                  return (
+                    <tr key={String(item.sample_id ?? index)}>
+                      <td>{formatDateWithSeconds(item.measured_at ?? item.received_at)}</td>
+                      <td>{String(item.device_id ?? "—")}</td>
+                      <td>{eventLabel || "—"}</td>
+                      <td>
+                        {readingEntries.length ? (
+                          <div className="telemetry-reading-list">
+                            {readingEntries.map(([key, value]) => (
+                              <span key={key}><strong>{key.replaceAll("_", " ")}</strong>{formatTelemetryValue(value)}</span>
+                            ))}
+                          </div>
+                        ) : "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="empty-state">No telemetry records are available for this station.</div>
+        )}
       </section>
       <div className="device-list-updated">{updatedAt ? formatDateWithSeconds(updatedAt) : "—"}</div>
     </>
   );
+}
+
+function normalizeReadingKey(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function sensorReadingKeys(channel: string, name: string) {
+  const channelKey = normalizeReadingKey(channel);
+  const nameKey = normalizeReadingKey(name);
+  const aliases: Record<string, string[]> = {
+    flowpulsecount: ["flow_pulse_count", "cumulative_pulse_count", "pulse_count"],
+    cumulativepulsecount: ["flow_pulse_count", "cumulative_pulse_count", "pulse_count"],
+    humiditypct: ["humidity_pct", "relative_humidity", "humidity"],
+    relativehumidity: ["humidity_pct", "relative_humidity", "humidity"],
+    tempc: ["temp_c", "temperature", "temperature_c"],
+    temperature: ["temp_c", "temperature", "temperature_c"],
+  };
+  const candidates = [channelKey, nameKey, ...(aliases[channelKey] ?? []), ...(aliases[nameKey] ?? [])];
+  return [...new Set(candidates.map(normalizeReadingKey).filter(Boolean))];
+}
+
+function formatTelemetryValue(value: unknown) {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "object") return JSON.stringify(value);
+  if (typeof value === "number") return formatNumber(value, 2);
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  return String(value);
+}
+
+function parseValveState(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (value === 1 || value === 0) return value === 1;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (["true", "1", "open", "opened"].includes(normalized)) return true;
+    if (["false", "0", "closed"].includes(normalized)) return false;
+  }
+  return undefined;
 }

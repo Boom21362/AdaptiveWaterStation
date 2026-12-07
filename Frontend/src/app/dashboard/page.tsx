@@ -22,6 +22,7 @@ export default function DashboardPage() {
   const [stations, setStations] = useState<JsonObject[]>([]);
   const [dashboard, setDashboard] = useState<JsonObject>({});
   const [chartSessions, setChartSessions] = useState<JsonObject[]>([]);
+  const [activeAlertCount, setActiveAlertCount] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
@@ -39,6 +40,35 @@ export default function DashboardPage() {
       setDashboard(dashboardData);
       const stationRows = Array.isArray(stationData.stations) ? stationData.stations.map(asObject) : [];
       setStations(stationRows);
+
+      const alertSamplesByStation = await Promise.all(stationRows.map(async station => {
+        const id = String(pick(station, "id", "station_id", "dispenser_id") ?? "");
+        if (!id) return null;
+        try {
+          const response = await authenticatedFetch(`/api/backend/api/telemetry?station_id=${encodeURIComponent(id)}&limit=100`);
+          if (!response.ok) return null;
+          const payload = asObject(await response.json());
+          return { id, samples: Array.isArray(payload.samples) ? payload.samples.map(asObject) : [] };
+        } catch {
+          return null;
+        }
+      }));
+      if (alertSamplesByStation.some(result => result === null)) {
+        setActiveAlertCount(null);
+      } else {
+        const latestFaultByKey = new Map<string, string>();
+        for (const result of alertSamplesByStation) {
+          if (!result) continue;
+          for (const sample of result.samples) {
+            const event = asObject(asObject(sample.raw_payload).event);
+            const type = String(event.type ?? "").toUpperCase();
+            if (type !== "FAULT" && type !== "FAULT_CLEARED") continue;
+            const key = `${result.id}:${String(sample.device_id ?? "unknown")}:${String(event.fault_code ?? "UNKNOWN_FAULT")}`;
+            if (!latestFaultByKey.has(key)) latestFaultByKey.set(key, type);
+          }
+        }
+        setActiveAlertCount([...latestFaultByKey.values()].filter(type => type === "FAULT").length);
+      }
 
       const shouldFetchSessions = period === "Today" || !Array.isArray(dashboardData.daily);
       if (shouldFetchSessions) {
@@ -81,7 +111,7 @@ export default function DashboardPage() {
     { label: "Stations", value: loading ? "…" : String(stations.length), icon: MapPin },
     { label: "Water recorded", value: usage.recorded_volume_ml === undefined ? "—" : `${formatNumber(usage.recorded_volume_ml, 2)} mL`, icon: Droplet },
     { label: "Total bottles saved", value: usage.completed_cycle_count === undefined ? "—" : formatNumber(usage.completed_cycle_count), icon: Activity },
-    { label: "Alerts", value: "—", icon: CircleAlert },
+    { label: "Active alerts", value: activeAlertCount === null ? (loading ? "…" : "—") : formatNumber(activeAlertCount), icon: CircleAlert },
   ];
 
   return (
@@ -181,41 +211,24 @@ export default function DashboardPage() {
           </div>
           {stations.length ? (
             <div className="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>Station</th>
-                    <th>ID</th>
-                    <th />
-                  </tr>
-                </thead>
-                <tbody>
-                  {stations.map((station, index) => {
-                    const id = String(pick(station, "id", "station_id", "dispenser_id") ?? "");
-                    const name = String(pick(station, "name", "station_name") ?? (id || "Unnamed station"));
-                    return (
-                      <tr key={id || index}>
-                        <td>
-                          <div className="station-cell">
-                            <span className="station-thumb">
-                              <Droplet size={13} />
-                            </span>
-                            {name}
-                          </div>
-                        </td>
-                        <td>{id || "Not provided"}</td>
-                        <td>
-                          {id && (
-                            <Link className="view-link" href={`/station/${encodeURIComponent(id)}`}>
-                              View details <ChevronRight size={12} />
-                            </Link>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              <div className="dashboard-station-list">
+                {stations.map((station, index) => {
+                  const id = String(pick(station, "id", "station_id", "dispenser_id") ?? "");
+                  const name = String(pick(station, "name", "station_name") ?? (id || "Unnamed station"));
+                  const location = String(pick(station, "location", "address") ?? "Location not provided");
+                  return (
+                    <article className="dashboard-station-card" key={id || index}>
+                      <span className="dashboard-station-icon"><Droplet size={19} /></span>
+                      <div className="dashboard-station-main">
+                        <div className="dashboard-station-title"><strong>{name}</strong><span className="status-pill status-active">Active</span></div>
+                        <div className="dashboard-station-location"><MapPin size={13} />{location}</div>
+                        <small>Station ID · {id || "Not provided"}</small>
+                      </div>
+                      {id && <Link className="view-link" href={`/station/${encodeURIComponent(id)}`}>View <ChevronRight size={14} /></Link>}
+                    </article>
+                  );
+                })}
+              </div>
             </div>
           ) : (
             <div className="empty-state">
