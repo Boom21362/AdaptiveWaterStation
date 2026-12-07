@@ -5,6 +5,7 @@ const SESSION_COOKIE = "aws_admin_session";
 const AUTH_LOGIN_PATH = "api/auth/login";
 const AUTH_LOGOUT_PATH = "api/auth/logout";
 const lastLoggedSensorPayload = new Map<string, string>();
+const lastLoggedTelemetryPayload = new Map<string, string>();
 
 async function proxy(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const { path } = await context.params;
@@ -30,6 +31,7 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
     });
     let responseBody = await response.text();
     const isSensorStatusRequest = request.method === "GET" && path[0] === "api" && path[1] === "stations" && path[3] === "sensors";
+    const isStationTelemetryRequest = request.method === "GET" && path[0] === "api" && path[1] === "telemetry" && request.nextUrl.searchParams.has("station_id");
     if (process.env.NODE_ENV !== "production" && isSensorStatusRequest) {
       const stationId = path[2] ?? "unknown";
       if (lastLoggedSensorPayload.get(stationId) !== responseBody) {
@@ -38,6 +40,25 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
         try {
           console.info(JSON.stringify(JSON.parse(responseBody), null, 2));
         } catch {
+          console.info(responseBody);
+        }
+      }
+    }
+    if (process.env.NODE_ENV !== "production" && isStationTelemetryRequest) {
+      const stationId = request.nextUrl.searchParams.get("station_id") ?? "unknown";
+      try {
+        const payload = JSON.parse(responseBody) as { samples?: unknown[] };
+        const latestSample = Array.isArray(payload.samples) ? payload.samples[0] : undefined;
+        const telemetryJson = JSON.stringify(latestSample ?? payload);
+        if (lastLoggedTelemetryPayload.get(stationId) !== telemetryJson) {
+          lastLoggedTelemetryPayload.set(stationId, telemetryJson);
+          console.info(`[sensor-telemetry] station ${stationId} · HTTP ${response.status} · latest sample`);
+          console.info(JSON.stringify(latestSample ?? payload, null, 2));
+        }
+      } catch {
+        if (lastLoggedTelemetryPayload.get(stationId) !== responseBody) {
+          lastLoggedTelemetryPayload.set(stationId, responseBody);
+          console.info(`[sensor-telemetry] station ${stationId} · HTTP ${response.status}`);
           console.info(responseBody);
         }
       }

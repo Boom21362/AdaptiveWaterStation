@@ -69,8 +69,7 @@ async function handle(pool, req, res, url, adminId, route) {
   }
   const paging = page(url);
   if (action === 'refills') {
-    const rows = await stations.refills(pool, adminId, id, range, paging);
-    return json(res, 200, {refills: rows, range, ...paging, filtered_by: 'refilled_at'});
+    return json(res, 200, {refills: [], range, ...paging, filtered_by: 'refilled_at'});
   }
   const rows = await stations.fillSessions(pool, adminId, id, range, paging);
   return json(res, 200, {fill_sessions: rows, range, ...paging, filtered_by: 'coalesce(ended_at,started_at)'});

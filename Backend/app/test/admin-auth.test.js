@@ -28,8 +28,7 @@ test('password-only admin login, station isolation, bridge ingest, and database 
   await db.exec(`INSERT INTO dispenser (name,tank_capacity_ml) VALUES ('A only',1000),('Shared',2000),('B only',3000);
     INSERT INTO device (device_id,dispenser_id,role) VALUES ('a-device',1,'NODE'),('shared-device',2,'NODE'),('b-device',3,'NODE');
     INSERT INTO dashboard_admin_station VALUES (1,1),(1,2),(2,2),(2,3);
-    INSERT INTO fill_session (dispenser_id,started_at,ended_at,volume_ml) VALUES (1,now(),now(),100),(2,now(),now(),200),(3,now(),now(),300);
-    INSERT INTO tank_refill (dispenser_id,refilled_at,added_volume_ml) VALUES (1,now(),100),(2,now(),200),(3,now(),300);`);
+    INSERT INTO fill_session (dispenser_id,started_at,ended_at,volume_ml) VALUES (1,now(),now(),100),(2,now(),now(),200),(3,now(),now(),300);`);
   const mail = [];
   let smtpFailure = false;
   // In this fixture email is captured in memory, with an injectable failure.
@@ -88,6 +87,8 @@ test('password-only admin login, station isolation, bridge ingest, and database 
     await request('/api/stations/3' + suffix, 404, sessionA);
     await request('/api/stations/2' + suffix, 200, sessionA);
   }
+  assert.deepEqual((await request('/api/stations/2/refills', 200, sessionA)).refills, []);
+  assert.equal((await request('/api/stations/2/tank', 200, sessionA)).remaining_water_ml, null);
   const patch = {method: 'PATCH', data: {name: 'Updated shared', location: 'Test floor'}};
   await request('/api/stations/3', 404, {...sessionA, ...patch});
   assert.equal((await request('/api/stations/2', 200, {...sessionA, ...patch})).name, 'Updated shared');
@@ -122,6 +123,8 @@ test('password-only admin login, station isolation, bridge ingest, and database 
   await request('/api/auth/me', 401, sessionB);
   await db.exec('UPDATE dashboard_admin SET enabled=false WHERE admin_id=2');
   await send('login', 401, {email: adminB, password});
+  // Remove the dependent mail fixture before exercising the auth rollback.
+  await db.exec('DROP TABLE public.bottle_mail_outbox, public.bottle_mail_visit');
   await apply(db, '003-admin-auth.rollback.sql');
   assert.equal(Number((await db.query('SELECT count(*) FROM telemetry_sample')).rows[0].count), 2);
   assert.equal(Number((await db.query('SELECT count(*) FROM dispenser')).rows[0].count), 3);

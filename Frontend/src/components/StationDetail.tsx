@@ -2,11 +2,11 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { Activity, ChevronRight, Droplet, Gauge, RefreshCw, Save } from "lucide-react";
+import { Activity, ChevronRight, Gauge, RefreshCw, Save } from "lucide-react";
 import { PageHeading } from "@/components/AppShell";
 import { AlertManager } from "@/components/AlertManager";
 import { DataChart } from "@/components/DataChart";
-import { asObject, formatDate, formatDateWithSeconds, formatNumber, pick, type JsonObject } from "@/lib/data";
+import { asObject, formatDate, formatDateWithSeconds, formatNumber, isTelemetryActive, pick, type JsonObject } from "@/lib/data";
 import {
   aggregateHourlyFillSessions,
   buildDailyChartRows,
@@ -44,6 +44,7 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
   const [message, setMessage] = useState("");
   const [sensorUpdatedAt, setSensorUpdatedAt] = useState("");
   const [sensorUpdateError, setSensorUpdateError] = useState("");
+  const [now, setNow] = useState(0);
   const [fillSessionsOffset, setFillSessionsOffset] = useState(0);
   const [fillSessionPages, setFillSessionPages] = useState<Record<number, number>>({});
   const [fillSessionsLastPage, setFillSessionsLastPage] = useState<number | null>(null);
@@ -56,15 +57,12 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
       readApiJson(`/api/backend/api/devices?station_id=${encodedId}`).catch(() => ({} as JsonObject)),
     ]);
     const sensors = Array.isArray(sensorData.sensors) ? sensorData.sensors.map(asObject) : [];
-    const telemetryDeviceId = String(sensors.find(sensor => sensor.device_id)?.device_id ?? "");
-    const telemetry = telemetryDeviceId
-      ? await readApiJson(`/api/backend/api/telemetry?device_id=${encodeURIComponent(telemetryDeviceId)}&limit=1`).catch(() => ({} as JsonObject))
-      : {};
+    const telemetry = await readApiJson(`/api/backend/api/telemetry?station_id=${encodedId}&limit=100`).catch(() => ({} as JsonObject));
     const samples = Array.isArray(telemetry.samples) ? telemetry.samples.map(asObject) : [];
     return {
       ...sensorData,
       devices: Array.isArray(deviceData.devices) ? deviceData.devices.map(asObject) : [],
-      session_sample: samples[0] ?? null,
+      telemetry_samples: samples,
     };
   }, [id]);
 
@@ -127,6 +125,26 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
   }, [refresh]);
 
   useEffect(() => {
+    let active = true;
+    let inFlight = false;
+    setNow(Date.now());
+    const timer = window.setInterval(async () => {
+      setNow(Date.now());
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const latestStation = await readApiJson(`/api/backend/api/stations/${encodeURIComponent(id)}`);
+        if (active) setStation(asObject(latestStation.station ?? latestStation));
+      } catch {
+        // Keep the last timestamp; it will age into Inactive if telemetry stops.
+      } finally {
+        inFlight = false;
+      }
+    }, 10_000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [id]);
+
+  useEffect(() => {
     if (view !== "sensors") return;
     let active = true;
     let inFlight = false;
@@ -182,6 +200,7 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
   }
 
   const stationName = String(pick(station, "name", "station_name") ?? (name || `Station ${id}`));
+  const stationActive = isTelemetryActive(station.last_seen_at, now);
   const range = getPeriodDateRange(period);
   const dailyRows = Array.isArray(data.daily) ? data.daily.map(asObject) : [];
   const chartGranularity = period === "Today" ? "hour" : "day";
@@ -202,9 +221,12 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
       <PageHeading
         title={stationName}
         actions={
-          <button className="btn" onClick={() => void refresh()}>
-            <RefreshCw size={13} /> Refresh
-          </button>
+          <div className="station-heading-actions">
+            <span className={`status-pill ${stationActive ? "status-active" : "status-inactive"}`}>{stationActive ? "Active" : "Inactive"}</span>
+            <button className="btn" onClick={() => void refresh()}>
+              <RefreshCw size={13} /> Refresh
+            </button>
+          </div>
         }
       />
       <section className="station-identity" aria-label="Station information">
@@ -510,6 +532,7 @@ function DataFields({ value }: { value: JsonObject }) {
 }
 
 function SensorStatus({ data, updatedAt }: { data: JsonObject; updatedAt: string }) {
+  const [historyPage, setHistoryPage] = useState(1);
   const sensors = Array.isArray(data.sensors) ? data.sensors.map(asObject) : [];
   const sensorKey = (sensor: JsonObject, index: number) => String(sensor.channel_key ?? sensor.name ?? `sensor-${index}`);
   const uniqueSensors = sensors.filter((sensor, index) => {
@@ -518,21 +541,59 @@ function SensorStatus({ data, updatedAt }: { data: JsonObject; updatedAt: string
   });
   const devices = Array.isArray(data.devices) ? data.devices.map(asObject) : [];
   const stationReadings = asObject(data.station_readings);
-  const state = String(stationReadings.state ?? "").toUpperCase();
-  const rawState = stationReadings.state;
+  const telemetrySamples = Array.isArray(data.telemetry_samples) ? data.telemetry_samples.map(asObject).slice(0, 100) : [];
+  const latestTelemetryAt = telemetrySamples.reduce<unknown>((latest, sample) => {
+    const candidate = sample.received_at ?? sample.measured_at;
+    if (typeof candidate !== "string") return latest;
+    if (typeof latest !== "string" || Date.parse(candidate) > Date.parse(latest)) return candidate;
+    return latest;
+  }, undefined);
+  const connected = isTelemetryActive(latestTelemetryAt);
+  let latestSessionEvent: "PRESENCE" | "SUMMARY" | "DISCONNECT_RESET" | null = null;
+  let previousPacketAt: number | null = null;
+  for (const sample of [...telemetrySamples].reverse()) {
+    const packetAtValue = sample.received_at ?? sample.measured_at;
+    const packetAt = typeof packetAtValue === "string" ? Date.parse(packetAtValue) : Number.NaN;
+    if (Number.isFinite(packetAt) && previousPacketAt !== null && packetAt - previousPacketAt > 30_000) {
+      latestSessionEvent = "DISCONNECT_RESET";
+    }
+    const type = String(asObject(asObject(sample.raw_payload).event).type ?? "").toUpperCase();
+    if (type === "PRESENCE" || type === "SUMMARY") latestSessionEvent = type;
+    if (Number.isFinite(packetAt)) previousPacketAt = packetAt;
+  }
+  const historyPageSize = 10;
+  const historyPageCount = Math.max(1, Math.ceil(telemetrySamples.length / historyPageSize));
+  const visibleTelemetrySamples = telemetrySamples.slice((historyPage - 1) * historyPageSize, historyPage * historyPageSize);
+  useEffect(() => {
+    setHistoryPage(current => Math.min(current, historyPageCount));
+  }, [historyPageCount]);
+  const latestTelemetryReading = (key: string) => {
+    for (const item of telemetrySamples) {
+      const value = asObject(asObject(item.raw_payload).readings)[key];
+      if (value !== null && value !== undefined && value !== "") return value;
+    }
+    return undefined;
+  };
+  const latestValve = latestTelemetryReading("valve_open");
+  const reportedValve = parseValveState(latestValve) ?? parseValveState(stationReadings.valve_open);
+  const sessionOverride = latestSessionEvent !== null;
+  const valve = connected
+    ? sessionOverride ? latestSessionEvent === "PRESENCE" : reportedValve
+    : false;
+  const rawState = !connected
+    ? "DISCONNECTED"
+    : sessionOverride
+      ? latestSessionEvent === "PRESENCE" ? "DISPENSING" : "STANDBY"
+      : latestTelemetryReading("state") ?? stationReadings.state ?? (valve === true ? "DISPENSING" : undefined);
   const dispenseStatus = rawState === null || rawState === undefined || rawState === "" ? "—" : String(rawState).replaceAll("_", " ");
-  const valve = stationReadings.valve_open;
-  const valveStatus = valve === null || valve === undefined ? "—" : typeof valve === "boolean" ? (valve ? "Open" : "Closed") : String(valve);
-  const sample = asObject(data.session_sample);
-  const readings = asObject(asObject(sample.raw_payload).readings);
-  const bottleCount = readings.mass_raw;
+  const valveStatus = !connected ? "Disconnected" : valve === null || valve === undefined ? "—" : valve ? "Open" : "Closed";
   return (
     <>
       <section className="sensor-status-overview">
-        <article className={`sensor-overview-card dispense-status-card ${state === "DISPENSING" ? "dispensing" : ""}`}>
+        <article className={`sensor-overview-card dispense-status-card ${!connected ? "disconnected" : valve === true ? "dispensing" : ""}`}>
           <span>Station state</span>
           <strong>{dispenseStatus}</strong>
-          {state === "DISPENSING" && (
+          {valve === true && (
             <div className="water-flow-indicator" role="status">
               <span className="water-flow-track">
                 <i />
@@ -543,7 +604,7 @@ function SensorStatus({ data, updatedAt }: { data: JsonObject; updatedAt: string
             </div>
           )}
         </article>
-        <article className={`sensor-overview-card valve-status-card ${valve === true ? "valve-open" : valve === false ? "valve-closed" : ""}`}>
+        <article className={`sensor-overview-card valve-status-card ${!connected ? "disconnected" : valve === true ? "valve-open" : valve === false ? "valve-closed" : ""}`}>
           <span>Valve</span>
           <strong>{valveStatus}</strong>
           <span className="valve-indicator" aria-hidden="true" />
@@ -554,13 +615,25 @@ function SensorStatus({ data, updatedAt }: { data: JsonObject; updatedAt: string
           {uniqueSensors.map((sensor, index) => {
             const channel = String(sensor.channel_key ?? "");
             const device = devices.find(item => String(item.device_id) === String(sensor.device_id));
-            const latest = asObject(asObject(device?.readings)[channel]);
+            const readingKeys = sensorReadingKeys(channel, String(sensor.name ?? ""));
+            const deviceReadings = asObject(device?.readings);
+            const deviceReadingKey = Object.keys(deviceReadings).find(key => readingKeys.includes(normalizeReadingKey(key)));
+            const deviceLatest = asObject(deviceReadingKey ? deviceReadings[deviceReadingKey] : undefined);
+            const historySample = telemetrySamples.find(item => {
+              if (String(item.device_id ?? "") !== String(sensor.device_id ?? "")) return false;
+              const readings = asObject(asObject(item.raw_payload).readings);
+              return Object.keys(readings).some(key => readingKeys.includes(normalizeReadingKey(key)));
+            });
+            const historyReadings = asObject(asObject(historySample?.raw_payload).readings);
+            const historyKey = Object.keys(historyReadings).find(key => readingKeys.includes(normalizeReadingKey(key)));
+            const reading = deviceLatest.value ?? (historyKey ? historyReadings[historyKey] : undefined);
+            const latestSampleId = deviceLatest.sample_id ?? historySample?.sample_id ?? device?.latest_sample_id;
+            const latestReceivedAt = deviceLatest.received_at ?? historySample?.received_at ?? device?.latest_received_at;
             const rawStatus = sensor.status;
             const status = rawStatus === null || rawStatus === undefined || rawStatus === "" ? "—" : String(rawStatus);
             const normalized = status.toLowerCase();
             const statusClass = normalized === "online" || normalized === "active" ? "status-online" : normalized === "offline" || normalized === "error" ? "status-offline" : "";
-            const seen = sensor.last_seen_at ?? latest.received_at;
-            const reading = latest.value;
+            const seen = sensor.last_seen_at ?? latestReceivedAt;
             const suffix = channel === "temp_c" ? " °C" : channel === "humidity_pct" ? " %" : channel === "flow_pulse_count" ? " pulses" : "";
             return (
               <article className="device-row sensor-status-row" key={`${sensor.device_id}-${channel}-${index}`}>
@@ -578,11 +651,11 @@ function SensorStatus({ data, updatedAt }: { data: JsonObject; updatedAt: string
                 </div>
                 <div className="device-row-meta">
                   <span>Latest reading</span>
-                  <strong>{reading === null || reading === undefined ? "—" : `${String(reading)}${suffix}`}</strong>
+                  <strong>{reading === null || reading === undefined ? "—" : `${formatTelemetryValue(reading)}${suffix}`}</strong>
                 </div>
                 <div className="device-row-meta">
                   <span>Latest sample</span>
-                  <strong>{String(latest.sample_id ?? "—")}</strong>
+                  <strong>{String(latestSampleId ?? "—")}</strong>
                 </div>
                 <div className="device-row-meta">
                   <span>Last seen</span>
@@ -598,17 +671,101 @@ function SensorStatus({ data, updatedAt }: { data: JsonObject; updatedAt: string
           <div>—</div>
         </div>
       )}
-      <section className="session-count-panel">
-        <Droplet size={20} />
-        <div className="session-count-copy">
-          <strong>Water bottles in this session</strong>
+      <section className="panel telemetry-history-panel">
+        <div className="panel-title-row">
+          <div>
+            <div className="panel-title">Sensor history</div>
+            <div className="panel-caption">Latest {telemetrySamples.length} telemetry records · 10 per page</div>
+          </div>
         </div>
-        <div className="session-count-value">
-          <strong>{bottleCount === null || bottleCount === undefined ? "—" : formatNumber(bottleCount)}</strong>
-          <span>bottles</span>
-        </div>
+        {telemetrySamples.length ? (
+          <div className="table-wrap">
+            <table className="telemetry-history-table">
+              <thead>
+                <tr><th>Time</th><th>Device</th><th>Event</th><th>Readings</th></tr>
+              </thead>
+              <tbody>
+                {visibleTelemetrySamples.map((item, index) => {
+                  const payload = asObject(item.raw_payload);
+                  const itemReadings = asObject(payload.readings);
+                  const event = asObject(payload.event);
+                  const readingEntries = Object.entries(itemReadings);
+                  const eventLabel = [event.type, event.stop_reason].filter(value => typeof value === "string").join(" · ");
+                  return (
+                    <tr key={String(item.sample_id ?? index)}>
+                      <td>{formatDateWithSeconds(item.measured_at ?? item.received_at)}</td>
+                      <td>{String(item.device_id ?? "—")}</td>
+                      <td>{eventLabel || "—"}</td>
+                      <td>
+                        {readingEntries.length ? (
+                          <div className="telemetry-reading-list">
+                            {readingEntries.map(([key, value]) => (
+                              <span key={key}><strong>{key.replaceAll("_", " ")}</strong>{formatTelemetryValue(value)}</span>
+                            ))}
+                          </div>
+                        ) : "—"}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <div className="empty-state">No telemetry records are available for this station.</div>
+        )}
+        {telemetrySamples.length > historyPageSize && (
+          <nav className="history-pagination" aria-label="Sensor history pages">
+            <span>{(historyPage - 1) * historyPageSize + 1}–{Math.min(historyPage * historyPageSize, telemetrySamples.length)} of {telemetrySamples.length} records</span>
+            <div className="pagination-controls">
+              <button className="btn" disabled={historyPage === 1} onClick={() => setHistoryPage(1)}>First</button>
+              <button className="btn" disabled={historyPage === 1} onClick={() => setHistoryPage(current => Math.max(1, current - 1))}>Previous</button>
+              <span className="alert-page-label">Page {historyPage} of {historyPageCount}</span>
+              <button className="btn" disabled={historyPage === historyPageCount} onClick={() => setHistoryPage(current => Math.min(historyPageCount, current + 1))}>Next</button>
+              <button className="btn" disabled={historyPage === historyPageCount} onClick={() => setHistoryPage(historyPageCount)}>Last</button>
+            </div>
+          </nav>
+        )}
       </section>
       <div className="device-list-updated">{updatedAt ? formatDateWithSeconds(updatedAt) : "—"}</div>
     </>
   );
+}
+
+function normalizeReadingKey(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+function sensorReadingKeys(channel: string, name: string) {
+  const channelKey = normalizeReadingKey(channel);
+  const nameKey = normalizeReadingKey(name);
+  const aliases: Record<string, string[]> = {
+    flowpulsecount: ["flow_pulse_count", "cumulative_pulse_count", "pulse_count"],
+    cumulativepulsecount: ["flow_pulse_count", "cumulative_pulse_count", "pulse_count"],
+    humiditypct: ["humidity_pct", "relative_humidity", "humidity"],
+    relativehumidity: ["humidity_pct", "relative_humidity", "humidity"],
+    tempc: ["temp_c", "temperature", "temperature_c"],
+    temperature: ["temp_c", "temperature", "temperature_c"],
+  };
+  const candidates = [channelKey, nameKey, ...(aliases[channelKey] ?? []), ...(aliases[nameKey] ?? [])];
+  return [...new Set(candidates.map(normalizeReadingKey).filter(Boolean))];
+}
+
+function formatTelemetryValue(value: unknown) {
+  if (value === null || value === undefined) return "—";
+  if (typeof value === "object") return JSON.stringify(value);
+  if (typeof value === "number") return formatNumber(value, 2);
+  if (typeof value === "boolean") return value ? "Yes" : "No";
+  return String(value);
+}
+
+function parseValveState(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (value === 1 || value === 0) return value === 1;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    if (["true", "1", "open", "opened"].includes(normalized)) return true;
+    if (["false", "0", "closed"].includes(normalized)) return false;
+  }
+  return undefined;
 }

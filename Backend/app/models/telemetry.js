@@ -108,20 +108,6 @@ function summaryEvent(payload, source) {
 }
 
 async function finalizeSummary(client, sample, event) {
-  await client.query(`
-    INSERT INTO public.system_status(dispenser_id)
-    VALUES ($1)
-    ON CONFLICT (dispenser_id) DO NOTHING
-  `, [sample.dispenser_id]);
-
-  // Serialize session finalization and balance changes per station.
-  await client.query(`
-    SELECT dispenser_id
-    FROM public.system_status
-    WHERE dispenser_id=$1
-    FOR UPDATE
-  `, [sample.dispenser_id]);
-
   const identity = [
     sample.device_id,
     sample.boot_id,
@@ -213,44 +199,6 @@ async function finalizeSummary(client, sample, event) {
     sample.sample_id,
   ]);
 
-  if (event.volume_ml !== 0) {
-    // Unknown/ambiguous balance remains unknown; never clamp to zero.
-    await client.query(`
-      WITH balance AS (
-        SELECT s.dispenser_id,
-          CASE
-            WHEN s.remaining_water_ml IS NOT NULL
-              AND $2::numeric IS NOT NULL
-              AND $3::timestamptz IS NOT NULL
-              AND $3 >= s.water_updated_at
-              AND s.remaining_water_ml >= $2
-              AND NOT EXISTS (
-                SELECT 1
-                FROM public.tank_refill r
-                WHERE r.dispenser_id=s.dispenser_id
-                  AND r.refilled_at >= $3
-              )
-            THEN s.remaining_water_ml-$2
-            ELSE NULL
-          END AS remaining
-        FROM public.system_status s
-        WHERE s.dispenser_id=$1
-      )
-      UPDATE public.system_status s
-      SET remaining_water_ml=b.remaining,
-          water_updated_at=CASE
-            WHEN b.remaining IS NOT NULL THEN $3::timestamptz
-            ELSE NULL
-          END
-      FROM balance b
-      WHERE s.dispenser_id=b.dispenser_id
-    `, [
-      sample.dispenser_id,
-      event.volume_ml,
-      sample.measured_at,
-    ]);
-  }
-
   return {fill: saved, finalized: true};
 }
 
@@ -318,7 +266,7 @@ exports.ingest = async (pool, {deviceId, measured, payload, bottleEvent = null})
     let result = {finalized: false};
     let mailQueued = false;
 
-    // Ordinary telemetry stops here: no fill/balance side effects.
+    // Ordinary telemetry stops here: no fill side effects.
     if (event &&
         payload.test_data !== true &&
         !device.is_simulated) {
