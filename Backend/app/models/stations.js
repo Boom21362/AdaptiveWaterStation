@@ -178,13 +178,20 @@ async function getSensorStatus(pool, adminId, stationId) {
     ORDER BY sc.device_id, sc.channel_key
   `, [adminId, stationId]);
 
+  const tankProbeDevice = process.env.TANK_SENSOR_DEVICE_ID ?? null;
+  const wetSignal = process.env.TANK_SENSOR_WET_VALUE;
   const {rows: readings} = await pool.query(`
     SELECT DISTINCT ON (reading.key)
           reading.key,
-          t.raw_payload -> 'readings' -> reading.key AS value
+          t.raw_payload -> 'readings' -> reading.payload_key AS value
     FROM telemetry_sample AS t
     JOIN device AS d ON d.device_id = t.device_id
-    CROSS JOIN (VALUES ('state'), ('valve_open'), ('tank_level_pct')) AS reading(key)
+    CROSS JOIN (VALUES
+      ('state', 'state'),
+      ('valve_open', 'valve_open'),
+      ('tank_level_pct', 'tank_level_pct'),
+      ('tank_sensor_wet', 'tank_level_pct')
+    ) AS reading(key, payload_key)
     WHERE COALESCE(t.dispenser_id, d.dispenser_id) = $2
       AND EXISTS (
         SELECT 1
@@ -204,13 +211,27 @@ async function getSensorStatus(pool, adminId, stationId) {
           AND jsonb_typeof(t.raw_payload #> '{readings,tank_level_pct}') = 'number'
           AND (t.raw_payload #> '{readings,tank_level_pct}')
             BETWEEN '0'::jsonb AND '100'::jsonb)
+        OR
+        (reading.key = 'tank_sensor_wet'
+          AND t.device_id = $3
+          AND NOT d.is_simulated
+          AND t.raw_payload->'test_data' IS DISTINCT FROM 'true'::jsonb
+          AND (t.raw_payload -> 'readings') ? reading.payload_key)
       )
     ORDER BY reading.key, t.received_at DESC, t.sample_id DESC
-  `, [adminId, stationId]);
+  `, [adminId, stationId, tankProbeDevice]);
 
-  const stationReadings = {state: null, valve_open: null, tank_level_pct: null};
+  const stationReadings = {
+    state: null, valve_open: null, tank_level_pct: null, tank_sensor_wet: null,
+  };
   for (const {key, value} of readings) {
-    stationReadings[key] = value;
+    if (key !== 'tank_sensor_wet') {
+      stationReadings[key] = value;
+    } else if ((wetSignal === '0' || wetSignal === '100') &&
+               (value === 0 || value === 100)) {
+      // Polarity belongs to the configured physical probe.
+      stationReadings.tank_sensor_wet = value === Number(wetSignal);
+    }
   }
 
   return {sensors: rows, station_readings: stationReadings};
