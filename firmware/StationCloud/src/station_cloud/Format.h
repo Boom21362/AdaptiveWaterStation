@@ -92,7 +92,7 @@ inline int cloudFormat(const CloudRecord &r, const CloudFormatInfo &info, char *
   if (R.has & CloudReadings::FLOW) j.key("flow_pulse_count"), j.ranged(R.flowPulses, 0, 2147483647, true);
   if (R.has & CloudReadings::TEMP) j.key("temp_c"), j.ranged(R.tempC, -40, 125, false);
   if (R.has & CloudReadings::HUMIDITY) j.key("humidity_pct"), j.ranged(R.humidityPct, 0, 100, false);
-  if (R.has & CloudReadings::TANK) j.key("tank_level_raw"), j.ranged(R.tankLevelRaw, 0, 4095, true);
+  if (R.has & CloudReadings::TANK) j.key("tank_level_pct"), j.ranged(R.tankLevelPct, 0, 100, false);
   j.close();
 
   const CloudEvent &e = r.event;
