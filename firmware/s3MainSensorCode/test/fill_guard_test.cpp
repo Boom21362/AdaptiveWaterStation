@@ -75,5 +75,16 @@ int main() {
   assert(!g.accept(verdict("manual", "keep_filling"), 2, timeout));
   g.leave();
   assert(!g.permitted() && g.generation() == 0);
+
+  // A whitespace-formatted cloud envelope reaches control through the real parser.
+  VerdictInfo parsed{};
+  g.arrive(0); g.submitted("cloud", g.generation(), 1);
+  assert(parseVerdict(R"({ "frame_id": "cloud", "status": "ok",
+    "prediction": { "decision": "keep_filling", "state": "below_frame" } })", parsed));
+  assert(g.accept(parsed, 2, timeout) && g.permitted());
+  g.submitted("cloud-stop", g.generation(), 3);
+  assert(parseVerdict(R"({"frame_id":"cloud-stop","status":"ok",
+    "prediction":{"decision":"stop","state":"above_frame","water_y":null}})", parsed));
+  assert(g.accept(parsed, 4, timeout) && !g.permitted() && g.locked());
   std::puts("fill guard checks passed");
 }
