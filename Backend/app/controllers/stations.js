@@ -55,6 +55,10 @@ async function handle(pool, req, res, url, adminId, route) {
     return json(res, 200, {station_id: station.station_id, tank_capacity_ml: station.tank_capacity_ml,
       remaining_water_ml: station.remaining_water_ml, water_updated_at: station.water_updated_at});
   }
+  if (action === 'sensors') {
+    const result = await stations.getSensorStatus(pool, adminId, id);
+    return json(res, 200, result);
+  }
 
   const range = dateRange(url);
   if (action === 'dashboard' || action === 'analytics') {
@@ -69,7 +73,7 @@ async function handle(pool, req, res, url, adminId, route) {
     return json(res, 200, {refills: rows, range, ...paging, filtered_by: 'refilled_at'});
   }
   const rows = await stations.fillSessions(pool, adminId, id, range, paging);
-  return json(res, 200, {fill_sessions: rows, range, ...paging, filtered_by: 'started_at'});
+  return json(res, 200, {fill_sessions: rows, range, ...paging, filtered_by: 'coalesce(ended_at,started_at)'});
 }
 
 module.exports = {handle};

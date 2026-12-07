@@ -10,4 +10,4 @@ exports.list = async (pool, res, url, adminId) => {
   }
   const rows = await devices.list(pool, adminId, stationId);
   return json(res, 200, {devices: rows});
-};
+}

@@ -7,7 +7,6 @@ import { AppShell, PageHeading } from "@/components/AppShell";
 import {
   asObject,
   formatDate,
-  formatNumber,
   type JsonObject,
 } from "@/lib/data";
 import { authenticatedFetch } from "@/lib/auth";
@@ -36,9 +35,13 @@ export default function StationManagementPage() {
   }, []);
   const filtered = useMemo(
     () =>
-      stations.filter((station) =>
-        JSON.stringify(station).toLowerCase().includes(query.toLowerCase()),
-      ),
+      stations.filter((station) => {
+        const searchable = [station.name, station.station_name, station.location, station.operation_status, station.station_id, station.dispenser_id]
+          .filter((value) => value !== null && value !== undefined)
+          .join(" ")
+          .toLowerCase();
+        return searchable.includes(query.toLowerCase());
+      }),
     [stations, query],
   );
   return (
@@ -75,8 +78,6 @@ export default function StationManagementPage() {
             const location = String(
               station.location ?? "Location not provided",
             );
-            const capacity = station.tank_capacity_ml;
-            const remaining = station.remaining_water_ml;
             const operation = station.operation_status;
             const seen = station.last_seen_at;
             return (
@@ -100,24 +101,6 @@ export default function StationManagementPage() {
                       <MapPin size={11} />
                       {location}
                     </div>
-                  </div>
-                </div>
-                <div className="station-card-metrics">
-                  <div className="station-card-metric">
-                    <span>Tank capacity</span>
-                    <strong>
-                      {capacity === null || capacity === undefined
-                        ? "Unknown"
-                        : `${formatNumber(capacity)} mL`}
-                    </strong>
-                  </div>
-                  <div className="station-card-metric">
-                    <span>Remaining water</span>
-                    <strong>
-                      {remaining === null || remaining === undefined
-                        ? "Unknown"
-                        : `${formatNumber(remaining)} mL`}
-                    </strong>
                   </div>
                 </div>
                 <div className="station-card-footer">

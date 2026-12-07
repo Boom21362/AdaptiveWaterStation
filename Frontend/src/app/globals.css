@@ -96,12 +96,27 @@ h1 { font-size:22px;letter-spacing:-.035em;margin:0;color:#152d4e;line-height:1.
 .chart-area { fill:url(#areaFill); }
 .chart-line { stroke:#3378dd;stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round; }
 .chart-point { fill:#fff;stroke:#3378dd;stroke-width:2; }
+.chart-point.active { fill:#3378dd;stroke:#fff;stroke-width:2.5; }
+.chart-point-hit { fill:transparent;stroke:transparent;cursor:pointer;outline:none; }
+.chart-point-hit:focus-visible + .chart-point { stroke:#1d4fa7;stroke-width:3; }
+.chart-focus-line { stroke:#86a9e5;stroke-width:1;stroke-dasharray:3 3; }
 .chart-label { fill:#a4afbd;font-size:8px;font-family:inherit; }
 .data-chart { position:relative;min-height:160px;margin-top:10px; }
 .data-chart-svg { height:160px;margin-top:0; }
+.data-chart { height:230px;min-height:230px;overflow:visible; }
+.data-chart-svg { width:100%;height:210px; }
+.chart-bar { fill:#4c83df;transition:fill .16s,opacity .16s;outline:none;cursor:pointer; }
+.chart-bar:hover,.chart-bar.active { fill:#1f63c8; }
+.chart-bar:focus-visible { stroke:#173d70;stroke-width:2; }
+.chart-hour-grid { stroke:#edf1f6;stroke-width:1; }
+.chart-tooltip { position:absolute;z-index:3;display:grid;gap:4px;min-width:130px;max-width:220px;padding:8px 10px;border:1px solid #e4eaf2;border-radius:7px;background:#fff;box-shadow:0 5px 18px #18345d18;transform:translate(-50%,-100%) translateY(-8px);pointer-events:none; }
+.chart-tooltip span { color:#8592a4;font-size:9px;white-space:nowrap; }
+.chart-tooltip strong { color:#243c5d;font-size:10px;font-weight:700;white-space:nowrap; }
 .data-chart-empty { position:absolute;inset:0;display:grid;place-items:center;color:#94a1b1;font-size:10px;pointer-events:none; }
 .device-list { display:grid;gap:8px;margin-top:18px; }
+.sensor-status-list { display:grid;gap:8px;margin-top:18px; }
 .device-row { display:grid;grid-template-columns:36px minmax(120px,1.4fr) minmax(100px,.8fr) minmax(145px,1fr);align-items:center;gap:12px;padding:12px 14px;border:1px solid #e9eef5;border-radius:9px;background:#fff;transition:border-color .18s ease,background .18s ease; }
+.sensor-status-row { grid-template-columns:32px minmax(130px,1.2fr) repeat(4,minmax(90px,.8fr)); }
 .device-row:hover { border-color:#d7e4f4;background:#fbfdff; }
 .device-row-icon { width:32px;height:32px;display:grid;place-items:center;border-radius:9px;background:#eff5ff;color:#3474d2; }
 .device-row-main,.device-row-meta { display:grid;gap:4px;min-width:0; }
@@ -113,15 +128,24 @@ h1 { font-size:22px;letter-spacing:-.035em;margin:0;color:#152d4e;line-height:1.
 .device-sync-pill.error { background:#fff5e9;color:#ad7226; }
 .device-sync-error { margin-top:12px;padding:9px 11px;border-radius:7px;background:#fff8ee;color:#a36d27;font-size:9px; }
 .device-list-updated { display:block;text-align:right;color:#9aa6b5;font-size:8px; }
-.session-count-panel { display:grid;grid-template-columns:38px minmax(0,1fr) auto;align-items:center;gap:12px;margin-top:12px;padding:14px 16px;background:linear-gradient(110deg,#f7faff,#fff); }
-.session-count-icon { width:36px;height:36px;display:grid;place-items:center;border-radius:10px;background:#eaf2ff;color:#3474d2; }
-.session-count-copy { display:grid;gap:4px; }
-.session-count-copy strong { color:#2d4563;font-size:10px; }
-.session-count-copy span,.session-count-copy small { color:#8f9daf;font-size:8px; }
-.session-count-value { display:flex;align-items:baseline;gap:5px;color:#214774; }
-.session-count-value strong { font-size:26px;letter-spacing:-.04em; }
-.session-count-value span { color:#8292a6;font-size:9px; }
-.session-count-error { grid-column:2/4;color:#ad7226;font-size:8px; }
+.sensor-status-overview { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:18px 0 22px; }
+.sensor-overview-card { position:relative;display:flex;min-height:132px;flex-direction:column;justify-content:center;gap:10px;padding:20px 22px;border:1px solid #e6ebf2;border-radius:12px;background:#fbfcfe; }
+.sensor-overview-card > span:first-child { color:#72839a;font-size:13px;font-weight:700; }
+.sensor-overview-card > strong { color:#243c5d;font-size:28px;line-height:1.15;font-weight:780;letter-spacing:-.03em; }
+.dispense-status-card.dispensing { border-color:#bfdbfe;background:linear-gradient(120deg,#f1f7ff,#fbfdff); }
+.dispense-status-card.dispensing > strong { color:#2469c9; }
+.valve-status-card { padding-right:68px; }
+.valve-status-card.valve-open > strong { color:#168260; }
+.valve-status-card.valve-closed > strong { color:#66758a; }
+.valve-indicator { position:absolute;top:50%;right:24px;width:20px;height:20px;border-radius:50%;background:#e3e8ef;transform:translateY(-50%); }
+.valve-open .valve-indicator { background:#20a273;box-shadow:0 0 0 6px #20a2731b; }
+.water-flow-indicator { display:flex;align-items:center;gap:10px;margin-top:2px;color:#2878dc;font-size:13px;font-weight:700; }
+.water-flow-track { display:flex;align-items:center;gap:5px;height:24px;padding:0 12px;border-radius:999px;background:#edf6ff;overflow:hidden; }
+.water-flow-track i { display:block;width:6px;height:6px;border-radius:50%;background:#3288ee;animation:water-flow 850ms ease-in-out infinite; }
+.water-flow-track i:nth-child(2) { animation-delay:180ms; }.water-flow-track i:nth-child(3) { animation-delay:360ms; }
+@keyframes water-flow { 0%,100% {transform:translateX(-3px);opacity:.35} 50% {transform:translateX(5px);opacity:1} }
+.history-pagination {display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:16px;padding-top:14px;border-top:1px solid #edf1f5;color:#74849a;font-size:12px;}
+.history-pagination > div {display:flex;gap:8px;}
 .chart-legend {display:flex;align-items:center;gap:5px;color:#8290a2;font-size:8px;margin-top:5px;}
 .mini-line {width:14px;height:2px;background:#3478dd;border-radius:2px;}
 .bar-chart {height:126px;display:flex;align-items:flex-end;gap:8px;padding:11px 4px 19px;border-bottom:1px solid #edf1f5;margin-top:7px;position:relative;}
@@ -166,10 +190,6 @@ tbody tr:last-child td { border-bottom:0; }
 .station-card-icon {width:34px;height:34px;border-radius:9px;background:#eff5ff;color:#3674d1;display:grid;place-items:center;}
 .station-card h3 {font-size:12px;margin:0;color:#1e3656;}
 .station-card .location {font-size:9px;color:#96a2b1;margin-top:4px;}
-.station-card-metrics {display:grid;grid-template-columns:1fr 1fr;gap:9px;margin:16px 0 14px;}
-.station-card-metric {background:#f8fafc;border-radius:7px;padding:9px;}
-.station-card-metric span {color:#9aa6b5;font-size:8px;display:block;}
-.station-card-metric strong {font-size:13px;color:#2a4262;display:block;margin-top:4px;}
 .station-card-footer {display:flex;justify-content:space-between;align-items:center;border-top:1px solid #f0f3f7;padding-top:11px;}
 .tabs {display:flex;gap:4px;overflow-x:auto;border-bottom:1px solid var(--line);margin:-2px 0 15px;}
 .tab {border:0;background:transparent;padding:11px 12px;color:#8693a5;font-size:10px;font-weight:650;border-bottom:2px solid transparent;white-space:nowrap;transition:.15s;}
@@ -286,7 +306,6 @@ tbody tr:last-child td { border-bottom:0; }
 .station-name-line {display:flex;align-items:center;gap:7px;margin-top:9px;}
 .station-name-line .status-pill {font-size:7px;padding:3px 6px;}
 .station-card-head .location {display:flex;align-items:center;gap:4px;}
-.station-card-metric .level-track {margin-top:6px;width:100%;}
 .station-last-seen {font-size:8px;color:#98a4b2;}
 .list-footer {display:flex;justify-content:space-between;align-items:center;color:#93a0af;font-size:9px;padding:16px 3px;}
 .list-footer button {background:white;border:1px solid #e8edf3;color:#8290a1;border-radius:5px;padding:4px 8px;margin-left:4px;font-size:9px;}
@@ -374,7 +393,7 @@ tbody tr:last-child td { border-bottom:0; }
 .page-heading .heading-actions .date-pill {cursor:pointer;}
 @media(max-width:1180px) { .alert-summary-grid{grid-template-columns:repeat(2,1fr)} .tank-overview{grid-template-columns:130px minmax(0,1fr);gap:10px} .sensor-strip{grid-template-columns:repeat(2,1fr)} }
 @media(max-width:900px) { .settings-grid,.detail-grid{grid-template-columns:1fr} .last-grid{grid-template-columns:1fr} .device-info-grid{grid-template-columns:repeat(2,1fr)} .sensor-strip{grid-template-columns:repeat(2,1fr)} }
-@media(max-width:620px) { .alert-summary-grid{grid-template-columns:1fr 1fr;gap:7px}.summary-tile{padding:10px}.alert-controls{flex-wrap:wrap}.alert-controls .search-input{width:100%;flex:1}.alert-controls .btn{flex:1}.table-summary{gap:10px}.station-toolbar{gap:6px}.search-wrap{flex:1 0 100%;width:100%}.filter-chip{flex:1;justify-content:center}.list-footer{align-items:flex-start;gap:10px;flex-direction:column}.sensor-grid{grid-template-columns:1fr}.sensor-strip{grid-template-columns:1fr 1fr}.tank-overview,.tank-large{grid-template-columns:1fr}.tank-visual{padding:10px}.tank-panel{min-height:auto}.mini-stats{gap:12px}.device-info-grid{grid-template-columns:1fr 1fr}.device-row{grid-template-columns:32px 1fr 1fr;gap:8px;padding:10px}.device-row-main{grid-column:2/4}.device-row-meta{padding-left:0}.session-count-panel{grid-template-columns:34px minmax(0,1fr) auto;gap:8px;padding:12px}.session-count-value strong{font-size:22px}.session-count-error{grid-column:1/4}.analysis-actions .btn{display:none}.welcome-proof{flex-direction:column;gap:7px}.quick-add{gap:5px}.quick-add-button{padding:7px 4px} }
+@media(max-width:620px) { .alert-summary-grid{grid-template-columns:1fr 1fr;gap:7px}.summary-tile{padding:10px}.alert-controls{flex-wrap:wrap}.alert-controls .search-input{width:100%;flex:1}.alert-controls .btn{flex:1}.table-summary{gap:10px}.station-toolbar{gap:6px}.search-wrap{flex:1 0 100%;width:100%}.filter-chip{flex:1;justify-content:center}.list-footer{align-items:flex-start;gap:10px;flex-direction:column}.sensor-grid{grid-template-columns:1fr}.sensor-strip{grid-template-columns:1fr 1fr}.tank-overview,.tank-large{grid-template-columns:1fr}.tank-visual{padding:10px}.tank-panel{min-height:auto}.mini-stats{gap:12px}.device-info-grid{grid-template-columns:1fr 1fr}.device-row{grid-template-columns:32px 1fr 1fr;gap:8px;padding:10px}.device-row-main{grid-column:2/4}.device-row-meta{padding-left:0}.sensor-status-row{grid-template-columns:32px 1fr}.sensor-status-row .device-row-main{grid-column:2}.sensor-status-row .device-row-meta{grid-column:2;padding:4px 0;border-top:1px solid #f0f3f7;grid-template-columns:1fr auto;align-items:center}.analysis-actions .btn{display:none}.welcome-proof{flex-direction:column;gap:7px}.quick-add{gap:5px}.quick-add-button{padding:7px 4px} }
 @keyframes fade-in {from{opacity:0}to{opacity:1}}
 @keyframes rise-in {from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
 @media(max-width:1180px) { .metrics-grid{grid-template-columns:repeat(3,1fr)} .dashboard-grid,.bottom-grid{grid-template-columns:minmax(0,1.3fr) minmax(255px,.9fr)} .usage-content{grid-template-columns:165px minmax(150px,1fr);gap:12px}.donut-wrap{width:150px;height:150px} }
@@ -403,6 +422,74 @@ tbody tr:last-child td { border-bottom:0; }
 .telemetry-error { display:inline-flex;align-items:center;gap:4px;color:#b77021; }
 .telemetry-empty { color:#8d9bad; }
 @media(max-width:620px) { .telemetry-header,.telemetry-content { align-items:flex-start;flex-direction:column; }.telemetry-details { justify-content:flex-start;gap:10px 16px; }.telemetry-state { margin-left:39px; } }
+
+/* Improve readability across the authenticated dashboard without changing the auth pages. */
+.app-shell .sidebar { width:240px;flex-basis:240px; }
+.app-shell .brand-title { font-size:14px; }
+.app-shell .side-label { font-size:10px; }
+.app-shell .nav-link { height:44px;font-size:13px; }
+.app-shell .crumb,.app-shell .date-pill { font-size:12px; }
+.app-shell .content { padding:30px 34px 44px; }
+.app-shell h1 { font-size:30px; }
+.app-shell .eyebrow { font-size:12px; }
+.app-shell .btn { min-height:40px;padding:10px 14px;font-size:12px; }
+.app-shell .metrics-grid { gap:14px;margin-bottom:18px; }
+.app-shell .metric-card { min-height:110px;padding:18px; }
+.app-shell .metric-top { font-size:11px; }
+.app-shell .metric-icon { width:30px;height:30px; }
+.app-shell .metric-value { font-size:26px; }
+.app-shell .panel { padding:20px 22px;border-radius:12px; }
+.app-shell .panel-title { font-size:16px; }
+.app-shell .panel-caption { font-size:11px; }
+.app-shell .select-small { padding:8px 10px;font-size:11px; }
+.app-shell .tab { padding:13px 16px;font-size:13px; }
+.app-shell .device-info-grid span { font-size:11px; }
+.app-shell .device-info-grid strong { font-size:14px; }
+.app-shell table th { padding:12px;font-size:10px; }
+.app-shell table td { padding:14px 12px;font-size:12px; }
+.app-shell .device-row { gap:16px;padding:16px 18px; }
+.app-shell .device-row-main strong { font-size:14px; }
+.app-shell .device-row-main span,.app-shell .device-row-meta span { font-size:10px; }
+.app-shell .device-row-meta strong { font-size:13px; }
+.app-shell .status-pill,.app-shell .device-sync-pill { font-size:11px; }
+.app-shell .empty-state { font-size:13px; }
+.sensor-status-overview { gap:16px;margin:22px 0 26px; }
+.sensor-status-overview { width:100%;grid-template-columns:repeat(2,minmax(0,1fr)); }
+.sensor-overview-card { min-height:156px;padding:24px 26px; }
+.sensor-overview-card > span:first-child { font-size:14px; }
+.sensor-overview-card > strong { font-size:36px; }
+.valve-status-card { padding-right:78px; }
+.valve-indicator { right:28px;width:24px;height:24px; }
+.water-flow-indicator { font-size:14px; }
+.session-count-panel { display:grid;grid-template-columns:28px minmax(0,1fr) auto;align-items:center;gap:16px;margin-top:22px;padding:20px 22px;border:1px solid #e5ebf2;border-radius:12px;background:#fff;color:#284463; }
+.session-count-copy { display:grid;gap:6px;min-width:0; }
+.session-count-copy strong { color:#263e5c;font-size:15px; }
+.session-count-copy span { overflow:hidden;color:#8391a3;font-size:11px;text-overflow:ellipsis;white-space:nowrap; }
+.session-count-value { display:flex;align-items:baseline;gap:8px; }
+.session-count-value strong { color:#1b3557;font-size:25px;letter-spacing:-.03em; }
+.session-count-value span { color:#7f8da0;font-size:12px; }
+.history-pagination { font-size:13px; }
+.history-pagination .pagination-controls { display:flex;flex-wrap:wrap;align-items:center;gap:6px; }
+.history-pagination .page-number { min-width:38px;padding-inline:10px; }
+.history-pagination .page-number.active { color:#fff;background:#2768d8;border-color:#2768d8; }
+.history-pagination .btn:disabled { cursor:not-allowed;opacity:.45;transform:none;box-shadow:none; }
+
+@media(max-width:900px) {
+  .app-shell .sidebar { width:70px;flex-basis:70px; }
+}
+@media(max-width:620px) {
+  .app-shell .content { padding:20px 14px 32px; }
+  .app-shell .panel { padding:16px; }
+  .sensor-status-overview { grid-template-columns:1fr;gap:10px;margin:16px 0 20px; }
+  .sensor-overview-card { min-height:122px;padding:18px 20px; }
+  .sensor-overview-card > strong { font-size:30px; }
+  .session-count-panel { grid-template-columns:24px minmax(0,1fr);gap:10px;padding:16px; }
+  .session-count-value { grid-column:2; }
+  .session-count-copy strong { font-size:14px; }
+  .history-pagination { align-items:flex-start;flex-direction:column; }
+  .history-pagination .pagination-controls { width:100%; }
+  .history-pagination .btn { flex:1; }
+}
 
 .auth-page { min-height:100vh;display:flex;flex-direction:column;padding:0 6.2vw;background:radial-gradient(ellipse at 50% 44%,#eef4ff 0,transparent 43%),var(--canvas); }
 .auth-topbar { height:76px;display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #e9eef4; }

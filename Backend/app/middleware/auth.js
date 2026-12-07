@@ -37,7 +37,6 @@ module.exports = function createAuth(pool, {jwtSecret, bridgeKey}) {
       json(res, 401, {error: 'bridge_authentication_required'});
       return null;
     }
-    if (telemetryRoute?.action === 'read' && isBridge(req)) return {bridgeRead: true};
     if (!path.startsWith('/api/')) return {};
 
     const admin = await authenticate(req);
