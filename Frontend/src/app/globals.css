@@ -496,4 +496,3 @@ tbody tr:last-child td { border-bottom:0; }
 @keyframes loading-breathe { 50% {transform:scale(1.08);box-shadow:0 0 0 7px #3679dd12} }
 @keyframes loading-slide { from {transform:translateX(-130%)} to {transform:translateX(365%)} }
 @media(max-width:560px) { .project-team ul {grid-template-columns:1fr}.project-dialog {padding:17px}.project-info-content {gap:12px;margin:14px 0} }
-
