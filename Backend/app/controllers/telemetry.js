@@ -19,17 +19,69 @@ exports.list = async (pool, res, url, adminId) => {
   return json(res, 200, {samples, range});
 };
 
-exports.read = async (pool, res, id, {bridgeRead, admin}) => {
-  if (id.length > 19 || BigInt(id) > 9223372036854775807n) {
+exports.read = async (pool, res, id, {admin}) => {
+  if (!admin) return json(res, 401, {error: 'authentication_required'});
+  if (id.length > 19 || BigInt(id) < 1n ||
+      BigInt(id) > 9223372036854775807n) {
     return json(res, 400, {error: 'invalid_sample_id'});
   }
-  const sample = bridgeRead
-    ? await telemetry.readForBridge(pool, id)
-    : await telemetry.readForAdmin(pool, admin.id, id);
-  return json(res, sample ? 200 : 404, sample || {error: 'sample_not_found'});
+  const sample = await telemetry.readForAdmin(pool, admin.id, id);
+  return json(res, sample ? 200 : 404,
+    sample || {error: 'sample_not_found'});
 };
 
-exports.ingest = async (pool, req, res) => {
+exports.history = async (pool, res, url, adminId, stationId, kind) => {
+  if (!/^[1-9]\d{0,9}$/.test(stationId) ||
+      Number(stationId) > 2147483647) {
+    return json(res, 400, {error: 'invalid_station_id'});
+  }
+
+  const {rows} = await pool.query(`
+    SELECT 1 FROM public.dashboard_admin_station
+    WHERE admin_id=$1 AND dispenser_id=$2
+  `, [adminId, stationId]);
+  if (!rows.length) {
+    return json(res, 404, {error: 'station_not_found'});
+  }
+
+  const {page} = require('../utils/time.js');
+  const range = dateRange(url);
+  const paging = page(url);
+  const history = await telemetry.history(
+    pool, adminId, kind, stationId, range, paging);
+
+  return json(res, 200, {
+    history,
+    range,
+    ...paging,
+    filtered_by: 'received_at',
+  });
+};
+
+async function notifyBottleFill(pool, sample, payload, sendMail) {
+  const event = payload.event;
+  const bootId = payload.boot_id;
+  if (payload.test_data === true || payload.node_id !== sample.device_id ||
+      event?.type !== 'SUMMARY' || event.stop_reason !== 'BOTTLE_REMOVED' ||
+      event.volume_source !== 'FLOW' || !Number.isFinite(event.volume_ml) ||
+      event.volume_ml <= 0 || event.volume_ml > 100000 ||
+      typeof bootId !== 'string' || !/^[0-9a-f]{8}$/i.test(bootId) ||
+      !Number.isSafeInteger(event.session_no) || event.session_no < 1) return;
+
+  const recipients = await telemetry.claimBottleFillRecipients(
+    pool, sample.device_id, bootId.toLowerCase(),
+    event.session_no, sample.dispenser_id);
+  for (const {email, station_name: stationName} of recipients) {
+    try {
+      await sendMail(email, 'AdaptiveWaterStation | Bottle filled',
+        `Station: ${stationName}\nA filled bottle was removed.\nWater dispensed: ${event.volume_ml.toFixed(1)} mL`);
+    } catch (error) {
+      console.error('Bottle fill email delivery failed', error?.responseCode || error?.code || 'SMTP_ERROR');
+    }
+  }
+}
+
+exports.ingest = async (pool, req, res, sendMail) => {
   if (!isJson(req)) {
     req.resume(); json(res, 415, {error: 'use_application_json'}); return;
   }
@@ -48,7 +100,27 @@ exports.ingest = async (pool, req, res) => {
       !Number.isFinite(Date.parse(measured)))) {
     json(res, 400, {error: 'measured_at_must_be_ISO8601_with_timezone_or_null'}); return;
   }
-  const sample = await telemetry.ingest(pool, {deviceId: message.device_id, measured, payload});
+  const result = await telemetry.ingest(pool, {
+    deviceId: message.device_id,
+    measured,
+    payload,
+  });
+  const {sample, duplicate, finalized} = result;
+
   res.setHeader('Location', `/api/telemetry/${sample.sample_id}`);
-  return json(res, 201, {stored: true, sample});
+  json(res, duplicate ? 200 : 201, {
+    stored: true,
+    duplicate,
+    sample,
+    fill_session: result.fill ?? null,
+  });
+
+  // Runs only after COMMIT and only on first finalization.
+  if (finalized && typeof sendMail === 'function') {
+    void notifyBottleFill(pool, sample, sample.raw_payload, sendMail)
+      .catch(error => {
+        console.error('Bottle fill notification failed',
+          error?.code || error?.name);
+      });
+  }
 };

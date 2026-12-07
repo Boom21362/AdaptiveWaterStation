@@ -69,7 +69,7 @@ async function handle(pool, req, res, url, adminId, route) {
     return json(res, 200, {refills: rows, range, ...paging, filtered_by: 'refilled_at'});
   }
   const rows = await stations.fillSessions(pool, adminId, id, range, paging);
-  return json(res, 200, {fill_sessions: rows, range, ...paging, filtered_by: 'started_at'});
+  return json(res, 200, {fill_sessions: rows, range, ...paging, filtered_by: 'coalesce(ended_at,started_at)'});
 }
 
 module.exports = {handle};

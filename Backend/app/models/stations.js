@@ -63,10 +63,24 @@ async function refills(pool, adminId, id, range, {limit, offset}) {
 }
 
 async function fillSessions(pool, adminId, id, range, {limit, offset}) {
-  const {rows} = await pool.query(`SELECT fill_id,dispenser_id AS station_id,started_at,ended_at,volume_ml FROM fill_session
-    WHERE dispenser_id=$1 AND ($2::timestamptz IS NULL OR started_at >= $2) AND ($3::timestamptz IS NULL OR started_at < $3)
-    AND dispenser_id IN (SELECT dispenser_id FROM dashboard_admin_station WHERE admin_id=$4)
-    ORDER BY started_at DESC,fill_id DESC LIMIT $5 OFFSET $6`, [id, range.from, range.to_exclusive, adminId, limit, offset]);
+  const {rows} = await pool.query(`
+    SELECT fill_id,dispenser_id AS station_id,
+      device_id,boot_id,session_no,started_at,ended_at,
+      volume_ml,volume_source,summary_sample_id,
+      summary_sample_id IS NOT NULL AS summary_received
+    FROM public.fill_session
+    WHERE dispenser_id=$1
+      AND EXISTS (
+        SELECT 1 FROM public.dashboard_admin_station a
+        WHERE a.admin_id=$4
+          AND a.dispenser_id=fill_session.dispenser_id)
+      AND ($2::timestamptz IS NULL
+           OR coalesce(ended_at,started_at) >= $2)
+      AND ($3::timestamptz IS NULL
+           OR coalesce(ended_at,started_at) < $3)
+    ORDER BY coalesce(ended_at,started_at) DESC NULLS LAST,fill_id DESC
+    LIMIT $5 OFFSET $6
+  `, [id, range.from, range.to_exclusive, adminId, limit, offset]);
   return rows;
 }
 

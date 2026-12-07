@@ -25,13 +25,21 @@ export async function forward(bytes,{apiBase='https://api.embed-project.thirapha
     redirect:'error',body:JSON.stringify(body),signal:AbortSignal.timeout(15000)
   });
   const result=await response.json();
-  if(response.status!==201||result.stored!==true||!result.sample?.sample_id)throw new Error(`API HTTP ${response.status}: ${result.error||'storage not confirmed'}`);
-  const sample=result.sample;
-  const read=await fetchImpl(url.origin+'/api/telemetry/'+encodeURIComponent(sample.sample_id),{
-    headers:{Authorization:`Bearer ${bridgeKey}`},redirect:'error',signal:AbortSignal.timeout(15000)
-  });
-  const saved=await read.json();
-  if(!read.ok||String(saved.sample_id)!==String(sample.sample_id)||saved.device_id!==body.device_id||JSON.stringify(saved.raw_payload)===undefined)throw new Error('Storage response received, but read-back failed; inspect sample '+sample.sample_id);
-  if(saved.raw_payload.node_id!==body.device_id||saved.raw_payload.seq!==body.raw_payload.seq||saved.raw_payload.boot_id!==body.raw_payload.boot_id)throw new Error('Read-back identity mismatch for sample '+sample.sample_id);
-  return {stored:true,sample_id:String(sample.sample_id),device_id:saved.device_id,received_at:saved.received_at};
+  if (![200, 201].includes(response.status) ||
+      result.stored !== true || !result.sample?.sample_id ||
+      result.sample.device_id !== body.device_id) {
+    throw new Error(
+      `API HTTP ${response.status}: ${result.error || 'storage not confirmed'}`
+    );
+  }
+
+  // The API responds only after its transaction has committed.
+  // GET /api/telemetry/:id now requires an admin token.
+  return {
+    stored: true,
+    duplicate: result.duplicate === true,
+    sample_id: String(result.sample.sample_id),
+    device_id: result.sample.device_id,
+    received_at: result.sample.received_at,
+  };
 }

@@ -7,7 +7,7 @@
 
 using namespace cloud_detail;
 
-CloudPresence cloudBottleSeen(bool present) {
+CloudPresence cloudBottleSeen(bool present, float removedVolumeMl, CloudVolumeSource removedVolumeSource) {
   Station &s = st();
   uint32_t now = millis();
 
@@ -23,7 +23,7 @@ CloudPresence cloudBottleSeen(bool present) {
     ok = cloudBottlePlaced() != 0;
   } else {
     // Left. Nothing to do if the session already ended (filled, refused, timed out).
-    ok = !s.sessionOpen || cloudFillEnded(CLOUD_BOTTLE_REMOVED);
+    ok = !s.sessionOpen || cloudFillEnded(CLOUD_BOTTLE_REMOVED, removedVolumeMl, removedVolumeSource);
   }
   if (!ok) {
     s.presenceRetry = true;

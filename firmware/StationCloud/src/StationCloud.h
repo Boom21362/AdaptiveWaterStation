@@ -127,7 +127,8 @@ enum CloudPresence : uint8_t { CLOUD_NO_CHANGE = 0, CLOUD_BOTTLE_ARRIVED, CLOUD_
 // Present for bottleOnMs -> cloudBottlePlaced(); absent for bottleOffMs -> cloudFillEnded(BOTTLE_REMOVED)
 // (if the session is still open). Bounces shorter than that are ignored. Replaces an edge interrupt.
 // Returns ARRIVED or LEFT once, when that happens (e.g. take the photo on ARRIVED).
-CloudPresence cloudBottleSeen(bool present);
+CloudPresence cloudBottleSeen(bool present, float removedVolumeMl = 0,
+                             CloudVolumeSource removedVolumeSource = CLOUD_VOLUME_TIMER);
 
 // Give it the result of a health check each time it runs, e.g. cloudFaultIf("CAM_FAULT", !cameraAnswers()).
 // The fault starts only after `confirm` bad checks in a row, and clears only after `confirm` good ones,

@@ -236,12 +236,19 @@ void loop() {
   cloudLoop(); // Reconnects, sends heartbeat, flushes QoS 1 buffer
 
   // 1. Bottle Presence Guard (replaces noisy edge interrupts for AWS)
-  CloudPresence edge = cloudBottleSeen(digitalRead(SENSOR_PIN_OBSTACLE) == LOW);
+  noInterrupts();
+  const unsigned long pulsesNow = totalFlowPulses;
+  interrupts();
+  const bool hadOpenSession = cloudSessionOpen();
+  const float removedVolumeMl = hadOpenSession
+    ? (pulsesNow - sessionStartPulses) * 1000.0f / (YFS401_FACTOR * 60.0f)
+    : 0.0f;
+  CloudPresence edge = cloudBottleSeen(digitalRead(SENSOR_PIN_OBSTACLE) == LOW,
+                                       removedVolumeMl, CLOUD_VOLUME_FLOW);
   if (edge == CLOUD_BOTTLE_ARRIVED) {
     obstaclePresent = true;
-    bottleCount++;
-    sessionStartPulses = totalFlowPulses;
-    Serial.printf("\n[SENSOR] Bottle #%lu Confirmed (1s)! Requesting snapshot...\n", bottleCount);
+    sessionStartPulses = pulsesNow;
+    Serial.println("\n[SENSOR] Bottle confirmed (1s). Requesting snapshot...");
 
     if (cameraHealthy) {
       bool ok = requestPhotoFromCam(latestBottleJpg, &latestBottleLen);
@@ -249,7 +256,10 @@ void loop() {
     }
   } else if (edge == CLOUD_BOTTLE_LEFT) {
     obstaclePresent = false;
-    Serial.println("[SENSOR] Bottle Removed (SUMMARY queued to AWS).");
+    if (hadOpenSession && removedVolumeMl > 0.0f && removedVolumeMl <= 100000.0f) {
+      bottleCount++;
+      Serial.printf("[SENSOR] Filled bottle #%lu removed: %.1f mL\n", bottleCount, removedVolumeMl);
+    }
   }
 
   // 2. Flow Sensor + Load Cell update every 1000ms
