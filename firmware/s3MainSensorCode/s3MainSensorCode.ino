@@ -2,7 +2,6 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DHT.h>
-#include <HX711.h>
 #include "secrets.h"
 #include "config.h"
 #include <StationCloud.h>
@@ -10,10 +9,8 @@
 #include "VisionMqtt.h"
 #include "LatencySamples.h"
 #include "CamFrameReader.h"
-#include "FillGuard.h"
 
 DHT dht(DHTPIN, DHTTYPE);
-HX711 scale;
 WebServer server(80);
 
 // --- CLIMATE STATE ---
@@ -40,9 +37,9 @@ float totalWaterML                     = 0.0;
 float sessionWaterML                   = 0.0;
 unsigned long lastFlowRead             = 0;
 
-// --- 1KG LOAD CELL (HX711) STATE ---
-float currentMassGrams = 0.0;
-long currentMassRaw    = 0;
+// --- MH-RD RAINDROP SENSOR (OVERFLOW) STATE ---
+bool trayWet                   = false;
+unsigned long rainWetSinceMs   = 0;
 
 // --- CAMERA STATE (Serial2: RX2=16, TX2=17) ---
 // One frame buffer only. This board has no PSRAM, and the TLS connection to AWS needs ~45 KB of heap
@@ -62,16 +59,14 @@ bool liveValid             = false;  // liveJpg holds a complete frame
 unsigned long camStartMs   = 0;
 unsigned long lastCamDoneMs = 0;
 unsigned long lastSubmitMs = 0;
-unsigned long submittedCaptureMs = 0;   // start of wantedId, even while the next JPEG is arriving
+unsigned long submittedCaptureMs = 0; // start of wantedId, even while the next JPEG is arriving
 bool samplePending = false;
 unsigned long frameCount   = 0;      // frames requested since boot, for the Serial Monitor
 const char* camWantedWhy   = "";     // why camWanted was set
 const char* camWhy         = "";     // why the frame in progress was taken
 
-FillGuard fillGuard;
-uint32_t capturingGeneration = 0;
-void handleVerdict();
-void serviceFillGuard();
+// Forward declaration
+void logVision();
 
 // =========================================================================
 // 3. HARDWARE HELPERS
@@ -81,7 +76,6 @@ void IRAM_ATTR handleFlowInterrupt() {
 }
 
 void setPump(bool turnOn) {
-  bool changed = pumpRunning != turnOn;
   pumpRunning = turnOn;
   if (RELAY_ACTIVE_LOW) {
     digitalWrite(RELAY_PIN, turnOn ? LOW : HIGH);
@@ -89,13 +83,43 @@ void setPump(bool turnOn) {
     digitalWrite(RELAY_PIN, turnOn ? HIGH : LOW);
   }
 
-  if (changed) Serial.printf("[PUMP] %s | bottle #%lu | latch=%s\n",
-                             turnOn ? "ON" : "OFF", bottleCount, bottleFullLatch ? "LOCKED" : "clear");
   if (turnOn) {
     pumpStartMs = millis();
     if (pumpStartMs == 0) pumpStartMs = 1; // Reserve 0 for idle state
   } else {
     pumpStartMs = 0;
+  }
+}
+
+bool readRainRaw() {
+  int val = digitalRead(RAIN_SENSOR_PIN);
+  return RAIN_ACTIVE_LOW ? (val == LOW) : (val == HIGH);
+}
+
+void updateRainSensor(unsigned long now) {
+  bool rawWet = readRainRaw();
+
+  if (rawWet) {
+    if (rainWetSinceMs == 0) rainWetSinceMs = now;
+    if (!trayWet && (now - rainWetSinceMs >= RAIN_DEBOUNCE_MS)) {
+      trayWet = true;
+      if (pumpRunning || !bottleFullLatch) {
+        setPump(false);
+        bottleFullLatch = true;
+        Serial.println("[RAIN] OVERFLOW DETECTED! Pump latched OFF — wipe tray to reset.");
+      }
+    }
+  } else {
+    rainWetSinceMs = 0;
+    if (trayWet) {
+      trayWet = false;
+      if (!obstaclePresent) {
+        bottleFullLatch = false;
+        Serial.println("[RAIN] Tray wiped dry -> Latch cleared, ready for next bottle.");
+      } else {
+        Serial.println("[RAIN] Tray dry (remove bottle to clear latch).");
+      }
+    }
   }
 }
 
@@ -155,28 +179,26 @@ bool startCapture(const char* why) {
   Serial2.write('C');
   camCapturing = true;
   camWhy = why;
-  capturingGeneration = fillGuard.generation();
   frameCount++;
   return true;
 }
 
 // `error` is null when the frame arrived complete.
 void finishCapture(const char* error) {
-  handleVerdict();  // consume the previous reply before submit() replaces it with pending
   unsigned long tookMs = millis() - camStartMs;
   camCapturing = false;
   lastCamDoneMs = millis();
   cameraHealthy = !error;
   cloudFaultIf("CAM_FAULT", error != nullptr, 5);
   if (error) {
-    Serial.printf("[VISION] Frame #%lu (%s) FAILED after %lu ms: %s\n", frameCount, camWhy, tookMs, error);
+    VLOG("[VISION] Frame #%lu (%s) FAILED after %lu ms: %s\n", frameCount, camWhy, tookMs, error);
     vision::release();
     return;
   }
   liveLen = camReader.length();
   liveValid = true;
   if (vision::online.load()) {
-    handleVerdict();  // consume any reply before replacing wantedId
+    logVision();  // consume any reply before replacing wantedId
     if (samplePending) {
       bool expired = millis() - lastSubmitMs >= VISION_VERDICT_WAIT_MS;
       latency::report(vision::wantedId, expired ? "timeout" : "superseded", false);
@@ -185,7 +207,6 @@ void finishCapture(const char* error) {
     samplePending = true;
     vision::submit(liveLen);  // the MQTT task publishes liveJpg, then frees it
     lastSubmitMs = millis();
-    fillGuard.submitted(vision::wantedId.c_str(), capturingGeneration, camStartMs);
     VLOG("[VISION] Frame #%lu (%s): %u B from camera in %lu ms -> uploading as %s\n",
          frameCount, camWhy, (unsigned)liveLen, tookMs, vision::wantedId.c_str());
   } else {
@@ -222,15 +243,31 @@ void pollCapture() {
   }
 }
 
-// Prints AWS connection changes.
+// Pulls a number out of the flat verdict JSON, e.g. jsonNumber(v, "water_y"). NAN if absent or null.
+float jsonNumber(const String& json, const char* key) {
+  String k = String("\"") + key + "\":";
+  int i = json.indexOf(k);
+  if (i < 0 || json.startsWith("null", i + k.length())) return NAN;
+  return json.substring(i + k.length()).toFloat();
+}
+
+String jsonText(const String& json, const char* key) {
+  String k = String("\"") + key + "\":\"";
+  int i = json.indexOf(k);
+  if (i < 0) return "";
+  i += k.length();
+  return json.substring(i, json.indexOf('"', i));
+}
+
+// Prints AWS connection changes and each verdict as it arrives.
 void logVision() {
   static bool wasOnline = false;
   bool online = vision::online.load();
   static unsigned long lastWaitLog = 0;
   if (online != wasOnline) {
     wasOnline = online;
-    if (online) Serial.println("[VISION] AWS IoT connected. Frames will upload.");
-    else Serial.println("[VISION] AWS IoT disconnected. Fresh permission will expire; filling will lock off.");
+    if (online) VLOG("[VISION] AWS IoT connected. Frames will upload.\n");
+    else VLOG("[VISION] AWS IoT disconnected. Frames are not uploaded until it reconnects.\n");
     logHeap(online ? "after connecting" : "after disconnecting");
     lastWaitLog = millis();
   } else if (!online && millis() - lastWaitLog >= 30000) {
@@ -240,60 +277,40 @@ void logVision() {
     logHeap("now");
   }
 
-}
-
-// Runs regardless of the logging switch. Only a matching, current-bottle frame may control filling.
-void handleVerdict() {
   static uint32_t seenSeq = 0;
-  const String& json = vision::currentVerdict();
+  const String& v = vision::currentVerdict();
   if (vision::verdictSeq == seenSeq) return;
   seenSeq = vision::verdictSeq;
-  VerdictInfo v{};
-  if (!parseVerdict(json.c_str(), v)) {
-    Serial.println("[VISION] Malformed verdict ignored; it cannot renew fill permission.");
-    return;
-  }
-  if (!strcmp(v.status, "pending") || !strcmp(v.status, "waiting_for_frame")) return;
+  String status = jsonText(v, "status");
+  if (status == "pending" || status == "waiting_for_frame") return;
+
+  float secs = (millis() - lastSubmitMs) / 1000.0f;
+  String id = jsonText(v, "frame_id");
   if (samplePending) {
     samplePending = false;
-    bool received = strcmp(v.status, "upload_unconfirmed") != 0;
-    const char* outcome = received ? (!strcmp(v.status, "ok") ? "ok" : "error") : "upload_unconfirmed";
-    latency::report(String(v.frameId), outcome, received, vision::verdictReceivedMs - submittedCaptureMs);
+    bool received = status != "upload_unconfirmed";
+    const char *outcome = received ? (status == "ok" ? "ok" : "error") : "upload_unconfirmed";
+    latency::report(id, outcome, received, vision::verdictReceivedMs - submittedCaptureMs);
   }
-  VLOG("[VISION] frame=%s status=%s state=%s decision=%s\n", v.frameId, v.status, v.state, v.decision);
-  if (VISION_AUTO_STOP) {
-    if (fillGuard.accept(v, millis(), VISION_CONTROL_TIMEOUT_MS)) {
-      Serial.printf("[AI CONTROL] frame=%s status=%s state=%s decision=%s -> %s\n",
-                    v.frameId, v.status, v.state, v.decision,
-                    fillGuard.permitted() ? "FILL PERMITTED" : "LOCKED OFF until bottle removed");
-    } else {
-      VLOG("[AI CONTROL] Reply ignored: no matching active frame, or bottle already locked.\n");
-    }
-    serviceFillGuard();
+  if (status == "ok") {
+    float y = jsonNumber(v, "water_y");
+    float pNone = jsonNumber(v, "p_no_visible_water") * 100.0f;
+    int h = 0, fs = v.indexOf("\"frame_size\":[");
+    if (fs >= 0) h = v.substring(v.indexOf(',', fs) + 1).toInt();
+    if (isnan(y))
+      VLOG("[VISION] Verdict %s: no visible water (%.0f%% sure), %.1f s after submission\n", id.c_str(), pNone, secs);
+    else
+      VLOG("[VISION] Verdict %s: waterline at row %.0f of %d px from the top (no-water chance %.1f%%), %.1f s after submission\n",
+           id.c_str(), y, h, pNone, secs);
+  } else if (status == "upload_unconfirmed") {
+    VLOG("[VISION] Verdict %s: AWS did not confirm the upload, so no answer is coming.\n", id.c_str());
+  } else {
+    VLOG("[VISION] Verdict %s: cloud reported %s (%s)\n", id.c_str(), status.c_str(), jsonText(v, "error").c_str());
   }
-}
-
-void serviceFillGuard() {
-  if (!VISION_AUTO_STOP || !obstaclePresent) return;
-  if (bottleFullLatch) fillGuard.stop();  // manual and volume/time stops cannot be undone by a reply
-  bool wasLocked = fillGuard.locked();
-  if (fillGuard.expire(millis(), VISION_CONTROL_TIMEOUT_MS)) {
-    if (!wasLocked) Serial.printf("[AI CONTROL] No fresh permission within %lu ms -> LOCKED OFF.\n",
-                                 (unsigned long)VISION_CONTROL_TIMEOUT_MS);
-    if (!bottleFullLatch) Serial.println("[VISION] Stop/error/timeout -> pump locked until bottle removed.");
-    bottleFullLatch = true;
-  }
-  bool run = rawInZone && !bottleFullLatch && fillGuard.permitted();
-  if (pumpRunning != run) setPump(run);
 }
 
 // For code that talks to the camera directly (Serial Monitor commands): finish the frame first.
 void waitCaptureIdle() {
-  // This diagnostic path blocks sensor polling: keep filling off until a new bottle.
-  if (VISION_AUTO_STOP && obstaclePresent) {
-    Serial.println("[AI CONTROL] Camera diagnostic blocks polling -> locking fill OFF.");
-    fillGuard.stop(); serviceFillGuard();
-  }
   while (camCapturing) {
     pollCapture();
     delay(1);
@@ -331,12 +348,14 @@ void requestFrame(const char* why) {
 // 4. WEB DASHBOARD & AI CONTROL ENDPOINTS
 // =========================================================================
 void handleRoot() {
-  String statusText    = obstaclePresent ? (bottleFullLatch ? "FILL STOPPED (Locked)" : pumpRunning ? "BOTTLE PRESENT (Filling)" : "WAITING FOR AI") : "CLEAR (Standby)";
+  String statusText    = trayWet ? "<span style='color:#dc3545;'>TRAY WET (Wipe to Reset)</span>"
+                       : (obstaclePresent ? (bottleFullLatch ? "BOTTLE FULL (Locked)" : "BOTTLE PRESENT (Filling)") : "CLEAR (Standby)");
   String pumpText      = pumpRunning ? "<span style='color:#00ff88;'>RUNNING</span>" : "<span style='color:#dc3545;'>OFF</span>";
   String camStatusText = cameraHealthy ? "<span style='color:#28a745;'>ONLINE</span>" : "<span style='color:#dc3545;'>OFFLINE</span>";
   String awsStatusText = vision::online.load() ? "<span style='color:#28a745;'>CONNECTED</span>" : "<span style='color:#ffc107;'>BUFFERING (" + String(cloudBuffered()) + ")</span>";
   String dhtStatusText = dhtHealthy ? "<span style='color:#28a745;'>ONLINE</span>" : "<span style='color:#dc3545;'>OFFLINE</span>";
   String distDisplay   = (currentDistanceCm < 0) ? "Clear" : String(currentDistanceCm, 1) + " cm";
+  String trayDisplay   = trayWet ? "<span style='color:#dc3545;'>WET (STOP)</span>" : "<span style='color:#28a745;'>DRY</span>";
 
   String html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'>"
                 "<style>body{font-family:sans-serif;text-align:center;background:#111;color:#eee;padding:20px;}"
@@ -350,7 +369,7 @@ void handleRoot() {
                   "<div class='card'>Distance<br><b style='font-size:22px; color:#9b59b6;'>" + distDisplay + "</b></div>"
                   "<div class='card'>Flow Rate<br><b style='font-size:22px; color:#00ff88;'>" + String(flowRateLmin, 2) + " L/min</b></div>"
                   "<div class='card'>Session / Total<br><b style='font-size:20px; color:#ffc107;'>" + String(sessionWaterML, 0) + " / " + String(totalWaterML, 0) + " mL</b></div>"
-                  "<div class='card'>Bottle Mass<br><b style='font-size:22px; color:#e83e8c;'>" + String(currentMassGrams, 1) + " g</b></div>"
+                  "<div class='card'>Drip Tray<br><b style='font-size:22px;'>" + trayDisplay + "</b></div>"
                   "<div class='card'>Humidity<br><b style='font-size:22px; color:#00d2fc;'>" + (isnan(airHumidity) ? "N/A" : String(airHumidity, 1) + "%") + "</b></div>"
                   "<div class='card'>Temp<br><b style='font-size:22px; color:#ff7b00;'>" + (isnan(airTemp) ? "N/A" : String(airTemp, 1) + "&deg;C") + "</b></div>"
                 "</div>"
@@ -367,7 +386,6 @@ void handleRoot() {
           "<button onclick=\"fetch('/verdict').then(r=>r.text()).then(t=>document.getElementById('result').textContent=t)\">Show verdict</button><pre id='result'></pre>"
           "<button style='background:#dc3545;' onclick=\"fetch('/pump/stop').then(()=>location.reload())\">STOP Pump</button>"
           "<button style='background:#444;' onclick=\"location.href='/reset_flow'\">Reset mL</button>"
-          "<button style='background:#28a745;' onclick=\"location.href='/tare'\">Tare Scale</button>"
           "</body></html>";
   server.send(200, "text/html", html);
 }
@@ -375,10 +393,6 @@ void handleRoot() {
 // The most recent frame the station captured (and uploaded). It never starts a capture of its own.
 // /latest.jpg is the same frame: the board keeps only one.
 void handleLiveJpg() {
-  if (camCapturing && VISION_AUTO_STOP && obstaclePresent) {
-    server.send(503, "text/plain", "Frame updating; retry shortly");
-    return;  // never block the fill checks waiting for a dashboard image
-  }
   if (camCapturing) waitCaptureIdle();  // liveJpg is half-written until the frame completes
   if (!liveValid) {
     server.send(503, "text/plain", "No camera frame yet");
@@ -408,8 +422,8 @@ void handleStatusJson() {
   json += "\"bottle_present\":" + String(obstaclePresent ? "true" : "false") + ",";
   json += "\"pump_running\":" + String(pumpRunning ? "true" : "false") + ",";
   json += "\"full_latch\":" + String(bottleFullLatch ? "true" : "false") + ",";
+  json += "\"tray_wet\":" + String(trayWet ? "true" : "false") + ",";
   json += "\"session_ml\":" + String(sessionWaterML, 1) + ",";
-  json += "\"mass_g\":" + String(currentMassGrams, 1) + ",";
   json += "\"bottle_count\":" + String(bottleCount);
   json += "}";
   server.send(200, "application/json", json);
@@ -418,15 +432,6 @@ void handleStatusJson() {
 void handleResetFlow() {
   totalWaterML = 0.0;
   sessionWaterML = 0.0;
-  server.sendHeader("Location", "/");
-  server.send(303);
-}
-
-void handleTare() {
-  if (scale.is_ready()) {
-    scale.tare();
-    Serial.println("[SCALE] Tared to 0.0 g!");
-  }
   server.sendHeader("Location", "/");
   server.send(303);
 }
@@ -444,7 +449,7 @@ void setup() {
 
   // Initialize ESP32-CAM UART2 (RX2=16, TX2=17)
   // The default 256-byte receive buffer fills in ~22 ms at 115200 baud; loop() can be busy longer
-  // (HX711, DHT, web page) while a frame is arriving, so give it room. Must come before begin().
+  // (DHT, web page) while a frame is arriving, so give it room. Must come before begin().
   Serial2.setRxBufferSize(8192);  // ~700 ms of camera data; cloudLoop() can wait ~0.3 s for an AWS ack
   Serial2.begin(115200, SERIAL_8N1, CAM_RX_PIN, CAM_TX_PIN);
   Serial2.setTimeout(3000); // Increased timeout for heavier VGA transfers
@@ -462,14 +467,14 @@ void setup() {
   attachInterrupt(digitalPinToInterrupt(SENSOR_PIN_FLOW), handleFlowInterrupt, FALLING);
   lastFlowRead = millis();
 
-  // Initialize 1kg Load Cell (HX711)
-  scale.begin(LOADCELL_DOUT_PIN, LOADCELL_SCK_PIN);
-  scale.set_scale(CAL_FACTOR_GRAMS);
-  if (scale.wait_ready_timeout(500)) {
-    scale.tare();
-    Serial.println("[SCALE] HX711 Ready & Tared to 0g!");
+  // Initialize MH-RD Raindrop Sensor (GPIO 25)
+  pinMode(RAIN_SENSOR_PIN, INPUT);
+  trayWet = readRainRaw();
+  if (trayWet) {
+    bottleFullLatch = true;
+    Serial.println("[RAIN WARN] Drip tray is WET on boot -> Pump locked OFF until wiped dry!");
   } else {
-    Serial.println("[SCALE WARN] HX711 not detected (check GPIO 25/26).");
+    Serial.println("[RAIN] MH-RD Overflow Sensor ready (DRY).");
   }
 
   // Start Wi-Fi, SNTP Clock & AWS IoT Core
@@ -528,9 +533,6 @@ void setup() {
   Serial.printf("[VISION] Auto upload: a frame every %lu s with no bottle, back to back while filling. "
                 "Press V to hide or show these lines, A to upload a frame now.\n",
                 (unsigned long)(VISION_IDLE_INTERVAL_MS / 1000));
-  Serial.printf("[AI CONTROL] %s | permission timeout=%lu ms | optional time/volume cutoff=%s\n",
-                VISION_AUTO_STOP ? "ENABLED" : "DISABLED (legacy sensor-only filling)",
-                (unsigned long)VISION_CONTROL_TIMEOUT_MS, ENABLE_SAFETY_CUTOFF ? "ON" : "OFF");
   logHeap("after setup");
   server.on("/live.jpg", HTTP_GET, handleLiveJpg);
   server.on("/latest.jpg", HTTP_GET, handleLiveJpg);
@@ -543,7 +545,6 @@ void setup() {
   server.on("/valve/close", handlePumpStop); // Alias for AI script
   server.on("/status", handleStatusJson);
   server.on("/reset_flow", handleResetFlow);
-  server.on("/tare", handleTare);
   server.begin();
 }
 
@@ -551,19 +552,18 @@ void setup() {
 // 6. MAIN LOOP
 // =========================================================================
 void loop() {
-  serviceFillGuard();
   server.handleClient();
   vision::serviceCloud();  // cloudLoop(): AWS IoT connection, station telemetry, incoming verdicts
 
   unsigned long now = millis();
 
-  // 0. Camera frames: print news, read what has arrived, then start the next frame when it is due.
+  // 0. Camera frames & Raindrop overflow check (runs every pass for fastest cutoff)
   logVision();
-  handleVerdict();
-  serviceFillGuard();
   pollCapture();
+  scheduleCapture(now);
+  updateRainSensor(now);
 
-  // 1. Poll HC-SR04 Ultrasonic every 100ms with Hysteresis (12cm ON / 15cm OFF)
+  // 1. Poll HC-SR04 Ultrasonic every 100ms with Hysteresis
   static int clearStreak = 0;
   if (now - lastUltrasonicMs >= 100) {
     lastUltrasonicMs = now;
@@ -580,7 +580,6 @@ void loop() {
         // Require 2 clear readings (200ms) to ignore single-frame ultrasonic glitches
         if (clearStreak >= 2) {
           rawInZone = false;
-          if (VISION_AUTO_STOP) fillGuard.stop();
           if (pumpRunning) {
             setPump(false);
             Serial.println("[ULTRASONIC] Bottle removed -> PUMP OFF immediately.");
@@ -601,9 +600,10 @@ void loop() {
     sessionWaterML = 0.0;
     Serial.printf("\n[ULTRASONIC] Bottle #%lu Confirmed at %.1f cm!\n", bottleCount, currentDistanceCm);
 
-    fillGuard.arrive(millis());
-    if (VISION_AUTO_STOP) Serial.println("[AI CONTROL] Bottle arrived; pump OFF, waiting for keep_filling verdict.");
-    if (!bottleFullLatch && !VISION_AUTO_STOP) {
+    if (trayWet) {
+      bottleFullLatch = true;
+      Serial.println("[RAIN] Tray is WET — pump blocked! Wipe tray dry first.");
+    } else if (!bottleFullLatch) {
       setPump(true);
       Serial.println("[PUMP] Started filling.");
     }
@@ -611,14 +611,14 @@ void loop() {
     requestFrame("bottle arrived");  // photograph the new bottle right away
   } else if (edge == CLOUD_BOTTLE_LEFT) {
     obstaclePresent = false;
-    fillGuard.leave();
     setPump(false);
-    bottleFullLatch = false;
-    Serial.println("[ULTRASONIC] Bottle Removed -> PUMP OFF & LATCH RESET (AWS summary queued).");
+    if (!trayWet) {
+      bottleFullLatch = false;
+      Serial.println("[ULTRASONIC] Bottle Removed -> PUMP OFF & LATCH RESET (AWS summary queued).");
+    } else {
+      Serial.println("[ULTRASONIC] Bottle Removed -> PUMP OFF (Latch held until tray is wiped dry).");
+    }
   }
-
-  serviceFillGuard();
-  scheduleCapture(millis());
 
   // 3. Optional Safety Cutoff (disabled when ENABLE_SAFETY_CUTOFF is false)
   if (ENABLE_SAFETY_CUTOFF && pumpRunning && pumpStartMs > 0) {
@@ -633,7 +633,7 @@ void loop() {
     }
   }
 
-  // 4. Flow Sensor + Load Cell update every 1000ms
+  // 4. Flow Sensor + Overflow telemetry update every 1000ms
   if (now - lastFlowRead >= 1000) {
     unsigned long elapsed = now - lastFlowRead;
     lastFlowRead = now;
@@ -655,13 +655,8 @@ void loop() {
 
     cloudSetFlowPulses(currentTotalPulses);
 
-    if (scale.is_ready()) {
-      currentMassRaw = scale.read();
-      currentMassGrams = scale.get_units(1);
-    }
-
-    // Stream cumulative bottleCount inside mass_raw every second
-    cloudSetMass(currentMassGrams, bottleCount);
+    // Stream overflow flag (1.0 = wet, 0.0 = dry) + cumulative bottleCount
+    cloudSetMass(trayWet ? 1.0f : 0.0f, bottleCount);
   }
 
   // 5. Climate (DHT11) update every 2.5 seconds
@@ -692,13 +687,7 @@ void loop() {
   // 6. Enhanced Serial Monitor Commands (WROOM + Pass-Through to CAM)
   if (Serial.available()) {
     char key = Serial.read();
-    if (key && strchr("pPdDrR12345", key)) {
-      if (VISION_AUTO_STOP && obstaclePresent) {
-        Serial.println("[AI CONTROL] Camera diagnostic requested -> locking fill OFF.");
-        fillGuard.stop(); serviceFillGuard();
-      }
-      waitCaptureIdle();
-    }  // these keys talk to the camera directly
+    if (key && strchr("pPdDrR12345", key)) waitCaptureIdle();  // these keys talk to the camera directly
 
     // --- FORWARDED TO ESP32-CAM ---
     if (key == 'p' || key == 'P') {
@@ -710,7 +699,7 @@ void loop() {
       } else {
         Serial.println("[CAM -> WROOM] >>> NO RESPONSE / CAM OFFLINE!");
       }
-    } 
+    }
     else if (key == 'c' || key == 'C') {
       requestFrame("C key");
       Serial.println("[WROOM] Photo requested. The [VISION] Frame line shows the result.");
@@ -742,13 +731,7 @@ void loop() {
       setPump(false);
       bottleFullLatch = true;
       Serial.println("[MANUAL] Pump stopped & locked.");
-    } 
-    else if (key == 't' || key == 'T') {
-      if (scale.is_ready()) {
-        scale.tare();
-        Serial.println("[SCALE] Tared to 0.0 g!");
-      }
-    } 
+    }
     else if (key == 'x' || key == 'X') {
       totalWaterML = 0.0;
       sessionWaterML = 0.0;
@@ -774,7 +757,6 @@ void loop() {
       Serial.println(" R   : Cam Resolution Menu");
       Serial.println(" 1-5 : Set Cam Resolution");
       Serial.println(" S   : Stop Pump");
-      Serial.println(" T   : Tare Scale");
       Serial.println(" X   : Reset mL Counter");
       Serial.println(" A   : Capture + upload a frame now");
       Serial.println(" L   : Show latest capture-to-verdict latency");
