@@ -75,11 +75,30 @@ exports.ingest = async (pool, req, res, bottleMailEnabled) => {
       !isObject(payload) || ('raw_payload' in message && 'payload' in message)) {
     json(res, 400, {error: 'invalid_message', expected: {schema_version: 1, device_id: 'registered-device-id', measured_at: null, raw_payload: {test_data: true, demo_value: 42}}}); return;
   }
+    if (Object.hasOwn(payload, 'readings')) {
+    if (!isObject(payload.readings)) {
+      return json(res, 400, {error: 'readings_must_be_object'});
+    }
+
+    const readings = payload.readings;
+    if (Object.hasOwn(readings, 'spill_detected') &&
+        readings.spill_detected !== null &&
+        typeof readings.spill_detected !== 'boolean') {
+      return json(res, 400, {
+        error: 'spill_detected_must_be_boolean_or_null',
+      });
+    }
+  }
+
   const measured = message.measured_at ?? null;
-  if (measured !== null && (typeof measured !== 'string' ||
-      !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/.test(measured) ||
-      !Number.isFinite(Date.parse(measured)))) {
-    json(res, 400, {error: 'measured_at_must_be_ISO8601_with_timezone_or_null'}); return;
+  if (measured !== null && (
+    typeof measured !== 'string' ||
+    !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6})?(Z|[+-]\d{2}:\d{2})$/.test(measured) ||
+    !Number.isFinite(Date.parse(measured))
+  )) {
+    return json(res, 400, {
+      error: 'measured_at_must_be_ISO8601_with_timezone_or_null',
+    });
   }
 
   let bottleEvent = null;

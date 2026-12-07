@@ -100,7 +100,7 @@ module.exports = function createApp(pool, options = {}) {
     if (access) return telemetry.ingest(pool, req, res, options.bottleMailEnabled === true);
   });
 
-  api.route(/^\/telemetry\/([0-9]+)$/)
+    api.route(/^\/telemetry\/([0-9]+)$/)
     .head((req, res, next) => next('route'))
     .get(async (req, res) => {
       const access = await auth.authorize(req, res, '/api' + req.path, {
@@ -117,7 +117,7 @@ module.exports = function createApp(pool, options = {}) {
     next();
   });
 
-  api.route(/^\/stations\/([0-9]+)\/history\/(dht|flow|camera)$/)
+  api.route(/^\/stations\/([0-9]+)\/history\/(dht|flow|camera|spill)$/)
     .head(methodNotAllowed('GET'))
     .get((req, res) => telemetry.history(
       pool, res, requestUrl(req), res.locals.adminId,

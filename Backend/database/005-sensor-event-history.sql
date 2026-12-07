@@ -141,7 +141,15 @@ SELECT t.sample_id, t.device_id,
        CASE WHEN jsonb_typeof(t.raw_payload #> '{readings,humidity_pct}') = 'number'
             THEN (t.raw_payload #>> '{readings,humidity_pct}')::numeric END AS humidity_pct,
        CASE WHEN jsonb_typeof(t.raw_payload #> '{readings,flow_pulse_count}') = 'number'
-            THEN (t.raw_payload #>> '{readings,flow_pulse_count}')::numeric END AS flow_pulse_count
+            THEN (t.raw_payload #>> '{readings,flow_pulse_count}')::numeric END AS flow_pulse_count,
+       CASE
+         WHEN jsonb_typeof(t.raw_payload #> '{readings,spill_detected}') = 'boolean'
+         THEN (t.raw_payload #>> '{readings,spill_detected}')::boolean
+       END AS spill_detected,
+       coalesce(
+         (t.raw_payload->'readings') ? 'spill_detected',
+         false
+       ) AS spill_reported
 FROM public.telemetry_sample t JOIN public.device d USING (device_id);
 
 CREATE VIEW public.camera_event_history WITH (security_invoker = true) AS

@@ -1,19 +1,74 @@
 'use strict';
 
-const columns = 'd.dispenser_id AS station_id, d.name, d.location, d.tank_capacity_ml, s.operation_status, s.remaining_water_ml, s.water_updated_at, s.last_seen_at';
+const columns = `
+  d.dispenser_id AS station_id,
+  d.name,d.location,d.tank_capacity_ml,
+  s.operation_status,s.remaining_water_ml,
+  s.water_updated_at,s.last_seen_at,
+  spill.spill_detected,
+  spill.spill_measured_at,
+  spill.spill_received_at,
+  spill.spill_device_id,
+  spill.spill_sample_id
+`;
+
+const spillJoin = `
+  LEFT JOIN LATERAL (
+    SELECT
+      CASE
+        WHEN h.measured_at >= now() - interval '60 seconds'
+         AND h.measured_at <= now()
+         AND h.received_at >= now() - interval '60 seconds'
+         AND h.received_at <= now()
+        THEN h.spill_detected
+        ELSE NULL
+      END AS spill_detected,
+      h.measured_at AS spill_measured_at,
+      h.received_at AS spill_received_at,
+      h.device_id AS spill_device_id,
+      h.sample_id AS spill_sample_id
+    FROM public.sensor_reading_history h
+    WHERE h.dispenser_id=d.dispenser_id
+      AND h.spill_reported
+    ORDER BY coalesce(h.measured_at,h.received_at) DESC,
+             h.received_at DESC,h.sample_id DESC
+    LIMIT 1
+  ) spill ON true
+`;
 
 async function list(pool, adminId, {limit, offset}, afterId) {
-  const {rows} = await pool.query(`SELECT ${columns} FROM dispenser d LEFT JOIN system_status s USING(dispenser_id)
-    WHERE d.dispenser_id IN (SELECT dispenser_id FROM dashboard_admin_station WHERE admin_id=$3)
-    AND ($4::integer IS NULL OR d.dispenser_id > $4)
-    ORDER BY d.dispenser_id LIMIT $1 OFFSET $2`, [limit, offset, adminId, afterId]);
+  const {rows} = await pool.query(`
+    SELECT ${columns}
+    FROM public.dispenser d
+    LEFT JOIN public.system_status s USING(dispenser_id)
+    ${spillJoin}
+    WHERE EXISTS (
+      SELECT 1
+      FROM public.dashboard_admin_station a
+      WHERE a.admin_id=$3 AND a.dispenser_id=d.dispenser_id
+    )
+      AND ($4::integer IS NULL OR d.dispenser_id > $4)
+    ORDER BY d.dispenser_id
+    LIMIT $1 OFFSET $2
+  `, [limit, offset, adminId, afterId]);
+
   return rows;
 }
 
 async function find(pool, adminId, id) {
-  const {rows} = await pool.query(`SELECT ${columns} FROM dispenser d LEFT JOIN system_status s USING(dispenser_id)
-    WHERE d.dispenser_id=$1 AND d.dispenser_id IN
-    (SELECT dispenser_id FROM dashboard_admin_station WHERE admin_id=$2)`, [id, adminId]);
+  const {rows} = await pool.query(`
+    SELECT ${columns}
+    FROM public.dispenser d
+    LEFT JOIN public.system_status s USING(dispenser_id)
+    ${spillJoin}
+    WHERE d.dispenser_id=$1
+      AND EXISTS (
+        SELECT 1
+        FROM public.dashboard_admin_station a
+        WHERE a.admin_id=$2 AND a.dispenser_id=d.dispenser_id
+      )
+  `, [id, adminId]);
+
   return rows[0];
 }
 

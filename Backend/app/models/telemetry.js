@@ -411,6 +411,10 @@ exports.history = async (
       'h.flow_pulse_count IS NOT NULL',
     ],
     camera: ['camera_event_history', 'TRUE'],
+    spill: [
+      'sensor_reading_history',
+      'h.spill_reported',
+    ],
   };
 
   if (!Object.hasOwn(mapping, kind)) {
