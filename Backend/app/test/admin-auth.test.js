@@ -5,7 +5,7 @@ const http = require('node:http');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const {once} = require('node:events');
-const {PGlite} = require('@electric-sql/pglite');
+const {createLocalDatabase, createLocalPool} = require('../config/local-database.js');
 const createHandler = require('../api.js');
 const {hashPassword} = require('../utils/password.js');
 
@@ -20,10 +20,9 @@ async function apply(db, name) {
 }
 
 test('password-only admin login, station isolation, bridge ingest, and database rollback', async t => {
-  const db = new PGlite();
+  const db = await createLocalDatabase();
   t.after(() => db.close());
-  await apply(db, 'schema.sql');
-  await apply(db, '003-admin-auth.sql');
+  const pool = createLocalPool(db);
   await db.query('INSERT INTO dashboard_admin (email,password_hash) VALUES ($1,$3),($2,$3)',
     [adminA, adminB, await hashPassword(password)]);
   await db.exec(`INSERT INTO dispenser (name,tank_capacity_ml) VALUES ('A only',1000),('Shared',2000),('B only',3000);
@@ -40,7 +39,7 @@ test('password-only admin login, station isolation, bridge ingest, and database 
       mail.push({to, subject, body});
     }};
   const origin = 'https://dashboard.example.test';
-  const server = http.createServer(createHandler(db, {auth, origins: [origin]}));
+  const server = http.createServer(createHandler(pool, {auth, origins: [origin]}));
   server.listen(0, '127.0.0.1');
   t.after(async () => {server.close(); await once(server, 'close');});
   await once(server, 'listening');
@@ -108,7 +107,7 @@ test('password-only admin login, station isolation, bridge ingest, and database 
   const firmwareMessage = Buffer.from(JSON.stringify({v: 1, node_id: 'a-device', boot_id: 'fixture', seq: 1, readings: {water: 100}}));
   const aSample = (await forward(firmwareMessage, {apiBase: base, bridgeKey})).sample_id;
   const bSample = (await request('/api/telemetry', 201, {...bridge, data: payload('b-device')})).sample.sample_id;
-  await request(`/api/telemetry/${aSample}`, 200, bridge);
+  await request(`/api/telemetry/${aSample}`, 401, bridge);
   await request(`/api/telemetry/${aSample}`, 200, sessionA);
   await request(`/api/telemetry/${bSample}`, 404, sessionA);
   assert.deepEqual((await request('/api/telemetry', 200, sessionA)).samples.map(item => item.device_id), ['a-device']);

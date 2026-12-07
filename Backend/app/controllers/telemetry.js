@@ -3,6 +3,10 @@
 const telemetry = require('../models/telemetry.js');
 const {dateRange} = require('../utils/time.js');
 const {isJson, isObject, json, readBody} = require('../utils/json.js');
+const {randomUUID} = require('node:crypto');
+const bottleMail = require('../models/bottle-mail.js');
+
+let kickBottleMailWorker = () => {};
 
 exports.list = async (pool, res, url, adminId) => {
   const limitText = url.searchParams.get('limit') ?? '20';
@@ -58,30 +62,7 @@ exports.history = async (pool, res, url, adminId, stationId, kind) => {
   });
 };
 
-async function notifyBottleFill(pool, sample, payload, sendMail) {
-  const event = payload.event;
-  const bootId = payload.boot_id;
-  if (payload.test_data === true || payload.node_id !== sample.device_id ||
-      event?.type !== 'SUMMARY' || event.stop_reason !== 'BOTTLE_REMOVED' ||
-      event.volume_source !== 'FLOW' || !Number.isFinite(event.volume_ml) ||
-      event.volume_ml <= 0 || event.volume_ml > 100000 ||
-      typeof bootId !== 'string' || !/^[0-9a-f]{8}$/i.test(bootId) ||
-      !Number.isSafeInteger(event.session_no) || event.session_no < 1) return;
-
-  const recipients = await telemetry.claimBottleFillRecipients(
-    pool, sample.device_id, bootId.toLowerCase(),
-    event.session_no, sample.dispenser_id);
-  for (const {email, station_name: stationName} of recipients) {
-    try {
-      await sendMail(email, 'AdaptiveWaterStation | Bottle filled',
-        `Station: ${stationName}\nA filled bottle was removed.\nWater dispensed: ${event.volume_ml.toFixed(1)} mL`);
-    } catch (error) {
-      console.error('Bottle fill email delivery failed', error?.responseCode || error?.code || 'SMTP_ERROR');
-    }
-  }
-}
-
-exports.ingest = async (pool, req, res, sendMail) => {
+exports.ingest = async (pool, req, res, bottleMailEnabled) => {
   if (!isJson(req)) {
     req.resume(); json(res, 415, {error: 'use_application_json'}); return;
   }
@@ -100,12 +81,37 @@ exports.ingest = async (pool, req, res, sendMail) => {
       !Number.isFinite(Date.parse(measured)))) {
     json(res, 400, {error: 'measured_at_must_be_ISO8601_with_timezone_or_null'}); return;
   }
+
+  let bottleEvent = null;
+
+  const isPresence = payload.event?.type === 'PRESENCE';
+  const isBottleRemoved =
+    payload.event?.type === 'BOTTLE_REMOVED' ||
+    (payload.event?.type === 'SUMMARY' &&
+     payload.event?.stop_reason === 'BOTTLE_REMOVED');
+
+  if (isPresence || isBottleRemoved) {
+    const sessionNo = payload.event.session_no;
+
+    if (!Number.isInteger(sessionNo) ||
+        sessionNo < 1 || sessionNo > 4294967295 ||
+        payload.node_id !== message.device_id) {
+      return json(res, 400, {error: 'invalid_bottle_event'});
+    }
+
+    bottleEvent = {
+      type: isPresence ? 'PRESENCE' : 'BOTTLE_REMOVED',
+      sessionNo,
+    };
+  }
+
   const result = await telemetry.ingest(pool, {
     deviceId: message.device_id,
     measured,
     payload,
+    bottleEvent: bottleMailEnabled ? bottleEvent : null,
   });
-  const {sample, duplicate, finalized} = result;
+  const {sample, duplicate, mailQueued} = result;
 
   res.setHeader('Location', `/api/telemetry/${sample.sample_id}`);
   json(res, duplicate ? 200 : 201, {
@@ -115,12 +121,86 @@ exports.ingest = async (pool, req, res, sendMail) => {
     fill_session: result.fill ?? null,
   });
 
-  // Runs only after COMMIT and only on first finalization.
-  if (finalized && typeof sendMail === 'function') {
-    void notifyBottleFill(pool, sample, sample.raw_payload, sendMail)
-      .catch(error => {
-        console.error('Bottle fill notification failed',
-          error?.code || error?.name);
-      });
+  if (mailQueued) {
+    kickBottleMailWorker();
   }
+};
+
+exports.startBottleMailWorker = (pool, sendMail) => {
+  if (typeof sendMail !== 'function') {
+    throw new Error('sendMail is required');
+  }
+
+  let stopping = false;
+  let running = false;
+  let active = Promise.resolve();
+
+  function kick() {
+    if (stopping || running) return active;
+    running = true;
+
+    active = (async () => {
+      for (let count = 0; count < 10 && !stopping; count++) {
+        const job = await bottleMail.claim(pool, randomUUID());
+        if (!job) break;
+
+        try {
+          if (!await bottleMail.recipientAllowed(pool, job)) {
+            await bottleMail.finish(
+              pool, job, 'SKIPPED', 'RECIPIENT_NO_LONGER_AUTHORIZED');
+            continue;
+          }
+
+          await sendMail(
+            job.recipient_email,
+            'AdaptiveWaterStation | Water dispensing detected',
+            [
+              'Water dispensing detected.',
+              `Station: ${job.station_name}`,
+              'The bottle was detected and subsequently removed.',
+            ].join('\n')
+          );
+
+          await bottleMail.finish(pool, job, 'SENT');
+        } catch (error) {
+          const code = String(
+            error?.responseCode || error?.code || 'MAIL_ERROR'
+          ).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64);
+
+          await bottleMail.retry(pool, job, code);
+          console.error('Bottle email will retry:', {
+            mail_id: job.mail_id,
+            code,
+          });
+        }
+      }
+    })()
+      .catch(error => {
+        console.error('Bottle email worker failed:',
+          error?.code || error?.name);
+      })
+      .finally(() => {
+        running = false;
+      });
+
+    return active;
+  }
+
+  kickBottleMailWorker = () => {
+    void kick();
+  };
+
+  const timer = setInterval(() => {
+    void kick();
+  }, 30_000);
+  timer.unref();
+
+  void kick();
+
+  return async function stop() {
+    stopping = true;
+    kickBottleMailWorker = () => {};
+    clearInterval(timer);
+    await active;
+  };
 };

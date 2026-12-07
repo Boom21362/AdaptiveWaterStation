@@ -97,7 +97,7 @@ module.exports = function createApp(pool, options = {}) {
     const access = await auth.authorize(req, res, '/api/telemetry', {
       action: 'ingest',
     });
-    if (access) return telemetry.ingest(pool, req, res, options.auth.sendMail);
+    if (access) return telemetry.ingest(pool, req, res, options.bottleMailEnabled === true);
   });
 
   api.route(/^\/telemetry\/([0-9]+)$/)

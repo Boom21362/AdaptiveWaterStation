@@ -8,6 +8,8 @@ const fields = `
   t.boot_id,t.seq,t.measured_at,t.received_at,t.raw_payload
 `;
 
+const bottleMail = require('./bottle-mail.js');
+
 function fail(status, message) {
   throw Object.assign(new Error(message), {status});
 }
@@ -253,7 +255,7 @@ async function finalizeSummary(client, sample, event) {
 }
 
 // Handles ordinary telemetry and event-bearing telemetry.
-exports.ingest = async (pool, {deviceId, measured, payload}) => {
+exports.ingest = async (pool, {deviceId, measured, payload, bottleEvent = null}) => {
   const source = sourceIdentity(payload, deviceId);
   const event = summaryEvent(payload, source);
 
@@ -309,10 +311,12 @@ exports.ingest = async (pool, {deviceId, measured, payload}) => {
         sample: existing,
         duplicate: true,
         finalized: false,
+        mailQueued: false,
       };
     }
 
     let result = {finalized: false};
+    let mailQueued = false;
 
     // Ordinary telemetry stops here: no fill/balance side effects.
     if (event &&
@@ -321,11 +325,19 @@ exports.ingest = async (pool, {deviceId, measured, payload}) => {
       result = await finalizeSummary(client, inserted, event);
     }
 
+    if (bottleEvent &&
+        payload.test_data !== true &&
+        !device.is_simulated) {
+      await bottleMail.recordEvent(client, inserted, bottleEvent);
+      mailQueued = true;
+    }
+
     await client.query('COMMIT');
 
     return {
       sample: inserted,
       duplicate: false,
+      mailQueued,
       ...result,
     };
   } catch (error) {

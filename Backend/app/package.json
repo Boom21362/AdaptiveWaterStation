@@ -9,6 +9,7 @@
   },
   "scripts": {
     "start": "node server.js",
+    "start:local": "node server.js --local",
     "test": "node --test test/admin-auth.test.js"
   },
   "dependencies": {
