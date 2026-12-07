@@ -12,9 +12,7 @@ const primaryNav = [
   { href: "/alert", label: "Alerts & notifications", icon: Bell },
 ];
 const detailNav = [
-  { key: "dashboard", label: "Dashboard", icon: LayoutDashboard },
   { key: "sensors", label: "Sensor status", icon: Activity },
-  { key: "tank", label: "Tank management", icon: Droplet },
   { key: "analysis", label: "Water analysis", icon: FlaskConical },
   { key: "settings", label: "Station settings", icon: Settings2 },
   { key: "alerts", label: "Station alerts", icon: Bell },
@@ -49,7 +47,7 @@ export function AppShell({ children, title }: { children: ReactNode; title?: str
       {stationId && <>
         <div className="side-label">Station · {stationId.toUpperCase()}</div>
         <nav className="nav-list" aria-label="Station navigation">
-          {detailNav.map(({ key, label, icon: Icon }) => <Link key={key} href={`${baseStation}${key === "dashboard" ? "" : `?view=${key}`}`} className={`nav-link ${pathname === baseStation && key === "dashboard" ? "active" : ""}`} title={label}><span className="nav-icon"><Icon size={15}/></span><span className="nav-text">{label}</span></Link>)}
+          {detailNav.map(({ key, label, icon: Icon }) => <Link key={key} href={`${baseStation}?view=${key}`} className={`nav-link ${pathname === baseStation && key === "analysis" ? "active" : ""}`} title={label}><span className="nav-icon"><Icon size={15}/></span><span className="nav-text">{label}</span></Link>)}
         </nav>
       </>}
     </aside>
