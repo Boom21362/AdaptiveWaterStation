@@ -7,6 +7,7 @@ import { AppShell, PageHeading } from "@/components/AppShell";
 import {
   asObject,
   formatDate,
+  isTelemetryActive,
   type JsonObject,
 } from "@/lib/data";
 import { authenticatedFetch } from "@/lib/auth";
@@ -16,22 +17,35 @@ export default function StationManagementPage() {
   const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [now, setNow] = useState(0);
   useEffect(() => {
-    authenticatedFetch("/api/backend/api/stations")
-      .then(async (response) => {
-        if (!response.ok)
-          throw new Error(`Stations API returned ${response.status}`);
+    let mounted = true;
+    let inFlight = false;
+    const loadStations = async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const response = await authenticatedFetch("/api/backend/api/stations?limit=100");
+        if (!response.ok) throw new Error(`Stations API returned ${response.status}`);
         const data = await response.json();
-        setStations(
-          Array.isArray(data.stations) ? data.stations.map(asObject) : [],
-        );
-      })
-      .catch((cause) =>
-        setError(
-          cause instanceof Error ? cause.message : "Could not load stations.",
-        ),
-      )
-      .finally(() => setLoading(false));
+        if (mounted) {
+          setStations(Array.isArray(data.stations) ? data.stations.map(asObject) : []);
+          setError("");
+        }
+      } catch (cause) {
+        if (mounted) setError(cause instanceof Error ? cause.message : "Could not load stations.");
+      } finally {
+        if (mounted) setLoading(false);
+        inFlight = false;
+      }
+    };
+    setNow(Date.now());
+    void loadStations();
+    const timer = window.setInterval(() => {
+      setNow(Date.now());
+      void loadStations();
+    }, 10_000);
+    return () => { mounted = false; window.clearInterval(timer); };
   }, []);
   const filtered = useMemo(
     () =>
@@ -77,6 +91,7 @@ export default function StationManagementPage() {
             );
             const location = String(station.location ?? station.address ?? "Location not provided");
             const seen = station.last_seen_at;
+            const active = isTelemetryActive(seen, now);
             return (
               <article className="panel station-card" key={id || index}>
                 <div className="station-card-head">
@@ -86,7 +101,7 @@ export default function StationManagementPage() {
                     </div>
                     <div className="station-name-line">
                       <h3>{name}</h3>
-                      <span className="status-pill status-active">Active</span>
+                      <span className={`status-pill ${active ? "status-active" : "status-inactive"}`}>{active ? "Active" : "Inactive"}</span>
                     </div>
                     <div className="location">
                       <MapPin size={11} />

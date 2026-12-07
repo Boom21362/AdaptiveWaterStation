@@ -37,6 +37,14 @@ export function formatDateWithSeconds(value: unknown): string {
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "medium", timeZone: "Asia/Bangkok" }).format(date);
 }
 
+export function isTelemetryActive(lastSeenAt: unknown, now = Date.now()) {
+  if (typeof lastSeenAt !== "string" || !lastSeenAt) return false;
+  const timestamp = Date.parse(lastSeenAt);
+  if (!Number.isFinite(timestamp)) return false;
+  const ageMs = now - timestamp;
+  return ageMs >= 0 && ageMs <= 30_000;
+}
+
 export function pick(object: JsonObject, ...keys: string[]): unknown {
   for (const key of keys) if (object[key] !== undefined) return object[key];
   return undefined;
