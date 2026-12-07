@@ -7,7 +7,7 @@
 
 // CLOUD TELEMETRY (milliseconds)
 constexpr unsigned long CLOUD_NODE_SAMPLE_MS = 10000UL;  // node-01: every 10 seconds
-constexpr unsigned long CLOUD_HEARTBEAT_MS = 15000UL;    // gateway heartbeat: every 15 seconds
+constexpr unsigned long CLOUD_HEARTBEAT_MS = 10000UL;    // gateway heartbeat: every 10 seconds
 
 // =========================================================================
 // 1. PIN DEFINITIONS (ESP32-WROOM)
