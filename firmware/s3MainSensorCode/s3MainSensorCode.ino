@@ -78,6 +78,7 @@ void IRAM_ATTR handleFlowInterrupt() {
 }
 
 void setPump(bool turnOn) {
+  bool changed = pumpRunning != turnOn;
   pumpRunning = turnOn;
   if (RELAY_ACTIVE_LOW) {
     digitalWrite(RELAY_PIN, turnOn ? LOW : HIGH);
@@ -85,6 +86,8 @@ void setPump(bool turnOn) {
     digitalWrite(RELAY_PIN, turnOn ? HIGH : LOW);
   }
 
+  if (changed) Serial.printf("[PUMP] %s | bottle #%lu | latch=%s\n",
+                             turnOn ? "ON" : "OFF", bottleCount, bottleFullLatch ? "LOCKED" : "clear");
   if (turnOn) {
     pumpStartMs = millis();
     if (pumpStartMs == 0) pumpStartMs = 1; // Reserve 0 for idle state
@@ -163,7 +166,7 @@ void finishCapture(const char* error) {
   cameraHealthy = !error;
   cloudFaultIf("CAM_FAULT", error != nullptr, 5);
   if (error) {
-    VLOG("[VISION] Frame #%lu (%s) FAILED after %lu ms: %s\n", frameCount, camWhy, tookMs, error);
+    Serial.printf("[VISION] Frame #%lu (%s) FAILED after %lu ms: %s\n", frameCount, camWhy, tookMs, error);
     vision::release();
     return;
   }
@@ -216,8 +219,8 @@ void logVision() {
   static unsigned long lastWaitLog = 0;
   if (online != wasOnline) {
     wasOnline = online;
-    if (online) VLOG("[VISION] AWS IoT connected. Frames will upload.\n");
-    else VLOG("[VISION] AWS IoT disconnected. Frames are not uploaded until it reconnects.\n");
+    if (online) Serial.println("[VISION] AWS IoT connected. Frames will upload.");
+    else Serial.println("[VISION] AWS IoT disconnected. Fresh permission will expire; filling will lock off.");
     logHeap(online ? "after connecting" : "after disconnecting");
     lastWaitLog = millis();
   } else if (!online && millis() - lastWaitLog >= 30000) {
@@ -236,11 +239,20 @@ void handleVerdict() {
   if (vision::verdictSeq == seenSeq) return;
   seenSeq = vision::verdictSeq;
   VerdictInfo v{};
-  if (!parseVerdict(json.c_str(), v)) return;  // watchdog still expires on malformed replies
+  if (!parseVerdict(json.c_str(), v)) {
+    Serial.println("[VISION] Malformed verdict ignored; it cannot renew fill permission.");
+    return;
+  }
   if (!strcmp(v.status, "pending") || !strcmp(v.status, "waiting_for_frame")) return;
   VLOG("[VISION] frame=%s status=%s state=%s decision=%s\n", v.frameId, v.status, v.state, v.decision);
   if (VISION_AUTO_STOP) {
-    fillGuard.accept(v, millis(), VISION_CONTROL_TIMEOUT_MS);
+    if (fillGuard.accept(v, millis(), VISION_CONTROL_TIMEOUT_MS)) {
+      Serial.printf("[AI CONTROL] frame=%s status=%s state=%s decision=%s -> %s\n",
+                    v.frameId, v.status, v.state, v.decision,
+                    fillGuard.permitted() ? "FILL PERMITTED" : "LOCKED OFF until bottle removed");
+    } else {
+      VLOG("[AI CONTROL] Reply ignored: no matching active frame, or bottle already locked.\n");
+    }
     serviceFillGuard();
   }
 }
@@ -248,7 +260,10 @@ void handleVerdict() {
 void serviceFillGuard() {
   if (!VISION_AUTO_STOP || !obstaclePresent) return;
   if (bottleFullLatch) fillGuard.stop();  // manual and volume/time stops cannot be undone by a reply
+  bool wasLocked = fillGuard.locked();
   if (fillGuard.expire(millis(), VISION_CONTROL_TIMEOUT_MS)) {
+    if (!wasLocked) Serial.printf("[AI CONTROL] No fresh permission within %lu ms -> LOCKED OFF.\n",
+                                 (unsigned long)VISION_CONTROL_TIMEOUT_MS);
     if (!bottleFullLatch) Serial.println("[VISION] Stop/error/timeout -> pump locked until bottle removed.");
     bottleFullLatch = true;
   }
@@ -259,7 +274,10 @@ void serviceFillGuard() {
 // For code that talks to the camera directly (Serial Monitor commands): finish the frame first.
 void waitCaptureIdle() {
   // This diagnostic path blocks sensor polling: keep filling off until a new bottle.
-  if (VISION_AUTO_STOP && obstaclePresent) { fillGuard.stop(); serviceFillGuard(); }
+  if (VISION_AUTO_STOP && obstaclePresent) {
+    Serial.println("[AI CONTROL] Camera diagnostic blocks polling -> locking fill OFF.");
+    fillGuard.stop(); serviceFillGuard();
+  }
   while (camCapturing) {
     pollCapture();
     delay(1);
@@ -493,6 +511,9 @@ void setup() {
   Serial.printf("[VISION] Auto upload: a frame every %lu s with no bottle, back to back while filling. "
                 "Press V to hide or show these lines, A to upload a frame now.\n",
                 (unsigned long)(VISION_IDLE_INTERVAL_MS / 1000));
+  Serial.printf("[AI CONTROL] %s | permission timeout=%lu ms | optional time/volume cutoff=%s\n",
+                VISION_AUTO_STOP ? "ENABLED" : "DISABLED (legacy sensor-only filling)",
+                (unsigned long)VISION_CONTROL_TIMEOUT_MS, ENABLE_SAFETY_CUTOFF ? "ON" : "OFF");
   logHeap("after setup");
   server.on("/live.jpg", HTTP_GET, handleLiveJpg);
   server.on("/latest.jpg", HTTP_GET, handleLiveJpg);
@@ -564,6 +585,7 @@ void loop() {
     Serial.printf("\n[ULTRASONIC] Bottle #%lu Confirmed at %.1f cm!\n", bottleCount, currentDistanceCm);
 
     fillGuard.arrive(millis());
+    if (VISION_AUTO_STOP) Serial.println("[AI CONTROL] Bottle arrived; pump OFF, waiting for keep_filling verdict.");
     if (!bottleFullLatch && !VISION_AUTO_STOP) {
       setPump(true);
       Serial.println("[PUMP] Started filling.");
@@ -654,7 +676,10 @@ void loop() {
   if (Serial.available()) {
     char key = Serial.read();
     if (key && strchr("pPdDrR12345", key)) {
-      if (VISION_AUTO_STOP && obstaclePresent) { fillGuard.stop(); serviceFillGuard(); }
+      if (VISION_AUTO_STOP && obstaclePresent) {
+        Serial.println("[AI CONTROL] Camera diagnostic requested -> locking fill OFF.");
+        fillGuard.stop(); serviceFillGuard();
+      }
       waitCaptureIdle();
     }  // these keys talk to the camera directly
 

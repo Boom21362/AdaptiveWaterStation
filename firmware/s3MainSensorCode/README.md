@@ -26,7 +26,9 @@ and flow rate before operating with water. The existing optional
 
 `VISION_AUTO_STOP=0` restores legacy sensor-only operation, including immediate
 pump start on confirmed arrival. `V` controls logging only; it cannot disable
-control. Camera diagnostic commands lock an active bottle off because those paths block
+control. Pump transitions, accepted control verdicts, permission expiry, camera
+failures and AWS connection changes always print to Serial at 115200 baud.
+Camera diagnostic commands lock an active bottle off because those paths block
 sensor polling. An HTTP image request during an active capture and bottle returns
 503 so the client can retry without blocking the fill checks. The dashboard distinguishes waiting for AI from filling and locked off.
 
