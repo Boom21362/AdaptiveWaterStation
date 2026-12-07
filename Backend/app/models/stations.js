@@ -154,7 +154,37 @@ async function getSensorStatus(pool, adminId, stationId) {
     ORDER BY sc.device_id, sc.channel_key
   `, [adminId, stationId]);
 
-  return { sensors: rows };
+  const {rows: readings} = await pool.query(`
+    SELECT DISTINCT ON (reading.key)
+          reading.key,
+          t.raw_payload -> 'readings' -> reading.key AS value
+    FROM telemetry_sample AS t
+    JOIN device AS d ON d.device_id = t.device_id
+    CROSS JOIN (VALUES ('state'), ('valve_open')) AS reading(key)
+    WHERE d.dispenser_id = $2
+      AND EXISTS (
+        SELECT 1
+        FROM dashboard_admin_station AS access
+        WHERE access.admin_id = $1
+          AND access.dispenser_id = d.dispenser_id
+      )
+      AND (
+        (reading.key = 'state'
+          AND t.raw_payload #>> '{readings,state}'
+              IN ('STANDBY', 'DISPENSING', 'ERROR'))
+        OR
+        (reading.key = 'valve_open'
+          AND jsonb_typeof(t.raw_payload #> '{readings,valve_open}') = 'boolean')
+      )
+    ORDER BY reading.key, t.received_at DESC, t.sample_id DESC
+  `, [adminId, stationId]);
+
+  const stationReadings = {state: null, valve_open: null};
+  for (const {key, value} of readings) {
+    stationReadings[key] = value;
+  }
+
+  return {sensors: rows, station_readings: stationReadings};
 }
 
 module.exports = {list, find, update, usage, currentState, refills, fillSessions, getSensorStatus};
