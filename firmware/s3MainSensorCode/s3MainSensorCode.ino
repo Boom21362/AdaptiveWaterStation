@@ -748,6 +748,9 @@ void loop() {
       sessionWaterML = 0.0;
       Serial.println("[FLOW] Reset water mL to 0.");
     }
+    else if (key == 'l' || key == 'L') {
+      latency::printLatest();
+    }
     else if (key == 'v' || key == 'V') {
       bool on = !vision::logging.load();
       vision::logging.store(on);
@@ -768,6 +771,7 @@ void loop() {
       Serial.println(" T   : Tare Scale");
       Serial.println(" X   : Reset mL Counter");
       Serial.println(" A   : Capture + upload a frame now");
+      Serial.println(" L   : Show latest capture-to-verdict latency");
       Serial.println(" V   : Vision upload logs on/off");
       Serial.println("====================\n");
     }

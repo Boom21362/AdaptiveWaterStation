@@ -39,11 +39,20 @@ static void begin() {
 #endif
 }
 
+// Accessed only by the main loop, including its Serial Monitor command handler.
+static char latestLine[128];
+
+static void printLatest() {
+  if (latestLine[0]) Serial.println(latestLine);
+  else Serial.println("[VISION] No latency sample yet. Send A to request a frame.");
+}
+
 static void report(const String &id, const char *status, bool timed, unsigned long elapsed = 0) {
   char ms[16] = "null";
   if (timed) snprintf(ms, sizeof ms, "%lu", elapsed);
-  if (vision::logging.load())
-    Serial.printf("[VISION] frame=%s status=%s capture_to_verdict_ms=%s\n", id.c_str(), status, ms);
+  snprintf(latestLine, sizeof latestLine, "[VISION] frame=%s status=%s capture_to_verdict_ms=%s",
+           id.c_str(), status, ms);
+  if (vision::logging.load()) printLatest();
 #ifdef LATENCY_API_URL
   Sample sample{};
   snprintf(sample.json, sizeof sample.json,
