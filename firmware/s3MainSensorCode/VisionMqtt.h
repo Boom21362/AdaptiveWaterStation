@@ -14,7 +14,7 @@
 
 namespace vision {
 constexpr char verdictTopic[] = "water/AWS01/verdict";
-struct Reply { char json[1024]; };
+struct Reply { char json[1024]; unsigned long receivedMs; };
 static QueueHandle_t replies;
 static SemaphoreHandle_t freeBuffer;
 static SemaphoreHandle_t mqttLock;
@@ -24,6 +24,7 @@ static size_t queuedLength;
 static char uploadId[32];
 static char awaiting[32];  // frame whose verdict we keep; guarded by mqttLock
 static String wantedId, verdict = "{\"status\":\"waiting_for_frame\"}";
+static unsigned long verdictReceivedMs;
 static uint32_t verdictSeq;                 // bumps each time `verdict` changes (loop task only)
 static std::atomic<bool> online{false};
 static std::atomic<bool> logging{true};     // [VISION] lines on the Serial Monitor
@@ -31,6 +32,7 @@ static std::atomic<bool> logging{true};     // [VISION] lines on the Serial Moni
 static void onMessage(const char *topic, const char *payload, int size) {
   if (strcmp(topic, verdictTopic) || size < 2 || size >= (int)sizeof(Reply::json)) return;
   Reply r{};
+  r.receivedMs = millis();
   memcpy(r.json, payload, size);  // MQTT payload is length-delimited, not necessarily NUL-terminated
   VerdictInfo info{};
   if (!awaiting[0] || !parseVerdict(r.json, info) || strcmp(info.frameId, awaiting)) return;
@@ -105,6 +107,7 @@ static const String &currentVerdict() {
   if (replies && xQueueReceive(replies, &reply, 0) == pdTRUE && wantedId.length()) {
     VerdictInfo info{};
     if (parseVerdict(reply.json, info) && wantedId == info.frameId) {
+      verdictReceivedMs = reply.receivedMs;
       verdict = reply.json;
       verdictSeq++;
     }

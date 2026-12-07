@@ -8,6 +8,7 @@
 #include <StationCloud.h>
 #include <atomic>
 #include "VisionMqtt.h"
+#include "LatencySamples.h"
 #include "CamFrameReader.h"
 #include "FillGuard.h"
 
@@ -61,6 +62,8 @@ bool liveValid             = false;  // liveJpg holds a complete frame
 unsigned long camStartMs   = 0;
 unsigned long lastCamDoneMs = 0;
 unsigned long lastSubmitMs = 0;
+unsigned long submittedCaptureMs = 0;   // start of wantedId, even while the next JPEG is arriving
+bool samplePending = false;
 unsigned long frameCount   = 0;      // frames requested since boot, for the Serial Monitor
 const char* camWantedWhy   = "";     // why camWanted was set
 const char* camWhy         = "";     // why the frame in progress was taken
@@ -148,9 +151,9 @@ bool startCapture(const char* why) {
   liveValid = false;
   while (Serial2.available()) Serial2.read();
   camReader.begin(liveJpg, MAX_JPG);
+  camStartMs = millis();
   Serial2.write('C');
   camCapturing = true;
-  camStartMs = millis();
   camWhy = why;
   capturingGeneration = fillGuard.generation();
   frameCount++;
@@ -173,6 +176,13 @@ void finishCapture(const char* error) {
   liveLen = camReader.length();
   liveValid = true;
   if (vision::online.load()) {
+    handleVerdict();  // consume any reply before replacing wantedId
+    if (samplePending) {
+      bool expired = millis() - lastSubmitMs >= VISION_VERDICT_WAIT_MS;
+      latency::report(vision::wantedId, expired ? "timeout" : "superseded", false);
+    }
+    submittedCaptureMs = camStartMs;
+    samplePending = true;
     vision::submit(liveLen);  // the MQTT task publishes liveJpg, then frees it
     lastSubmitMs = millis();
     fillGuard.submitted(vision::wantedId.c_str(), capturingGeneration, camStartMs);
@@ -244,6 +254,12 @@ void handleVerdict() {
     return;
   }
   if (!strcmp(v.status, "pending") || !strcmp(v.status, "waiting_for_frame")) return;
+  if (samplePending) {
+    samplePending = false;
+    bool received = strcmp(v.status, "upload_unconfirmed") != 0;
+    const char* outcome = received ? (!strcmp(v.status, "ok") ? "ok" : "error") : "upload_unconfirmed";
+    latency::report(String(v.frameId), outcome, received, vision::verdictReceivedMs - submittedCaptureMs);
+  }
   VLOG("[VISION] frame=%s status=%s state=%s decision=%s\n", v.frameId, v.status, v.state, v.decision);
   if (VISION_AUTO_STOP) {
     if (fillGuard.accept(v, millis(), VISION_CONTROL_TIMEOUT_MS)) {
@@ -508,6 +524,7 @@ void setup() {
   server.on("/", handleRoot);
   vision::logging.store(VISION_LOG);
   vision::begin(liveJpg);
+  latency::begin();
   Serial.printf("[VISION] Auto upload: a frame every %lu s with no bottle, back to back while filling. "
                 "Press V to hide or show these lines, A to upload a frame now.\n",
                 (unsigned long)(VISION_IDLE_INTERVAL_MS / 1000));
@@ -737,6 +754,9 @@ void loop() {
       sessionWaterML = 0.0;
       Serial.println("[FLOW] Reset water mL to 0.");
     }
+    else if (key == 'l' || key == 'L') {
+      latency::printLatest();
+    }
     else if (key == 'v' || key == 'V') {
       bool on = !vision::logging.load();
       vision::logging.store(on);
@@ -757,6 +777,7 @@ void loop() {
       Serial.println(" T   : Tare Scale");
       Serial.println(" X   : Reset mL Counter");
       Serial.println(" A   : Capture + upload a frame now");
+      Serial.println(" L   : Show latest capture-to-verdict latency");
       Serial.println(" V   : Vision upload logs on/off");
       Serial.println("====================\n");
     }
