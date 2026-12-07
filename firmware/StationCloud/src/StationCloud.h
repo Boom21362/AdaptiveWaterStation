@@ -87,7 +87,8 @@ void cloudSetValve(bool open);
 void cloudSetDistance(float mm, int status = 0);
 void cloudSetMass(float grams, long raw);
 void cloudSetFlowPulses(unsigned long pulsesSinceBoot);
-void cloudSetTankLevel(int adcRaw);
+// Pass the measured percentage (0 to 100). NAN or out of range is reported as null.
+void cloudSetTankLevel(float levelPct);
 
 // ---------------------------------------------------------------- events (Events.cpp)
 // Events are never dropped from the buffer. Each call returns false (or 0) only if it couldn't be stored.

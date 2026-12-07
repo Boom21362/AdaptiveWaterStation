@@ -19,6 +19,9 @@ const lines = out.trim().split(/\r?\n/);
 for (const line of lines) {
   try {
     const m = JSON.parse(line);
+    if (m.node_id === 'node-01' && m.seq === 31 && m.readings.tank_level_pct !== 42.5) {
+      throw new Error('Expected the supplied tank percentage of 42.5');
+    }
     validate(m, Date.parse('2026-11-15T18:03:00Z'));
     console.log(`ok  ${m.node_id} seq ${m.seq} ${m.event?.type ?? 'sample'}`);
   } catch (error) {

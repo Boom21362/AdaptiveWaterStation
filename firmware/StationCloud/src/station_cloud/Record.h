@@ -23,7 +23,7 @@ struct CloudReadings {
   uint8_t state = CLOUD_STATE_UNSET;
   bool valveOpen = false;
   double distanceMm = NAN, distanceStatus = NAN, massRaw = NAN, massG = NAN, flowPulses = NAN;
-  double tempC = NAN, humidityPct = NAN, tankLevelRaw = NAN;
+  double tempC = NAN, humidityPct = NAN, tankLevelPct = NAN;
 };
 
 enum CloudEventType : uint8_t {

@@ -60,4 +60,4 @@ void cloudSetFlowPulses(unsigned long pulsesSinceBoot) {
   setNode(CloudReadings::FLOW, &CloudReadings::flowPulses, (double)pulsesSinceBoot);
 }
 
-void cloudSetTankLevel(int adcRaw) { setNode(CloudReadings::TANK, &CloudReadings::tankLevelRaw, adcRaw); }
+void cloudSetTankLevel(float levelPct) { setNode(CloudReadings::TANK, &CloudReadings::tankLevelPct, levelPct); }
