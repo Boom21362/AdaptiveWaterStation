@@ -8,6 +8,7 @@
 #include <StationCloud.h>
 #include <atomic>
 #include "VisionMqtt.h"
+#include "LatencySamples.h"
 #include "CamFrameReader.h"
 
 DHT dht(DHTPIN, DHTTYPE);
@@ -60,6 +61,8 @@ bool liveValid             = false;  // liveJpg holds a complete frame
 unsigned long camStartMs   = 0;
 unsigned long lastCamDoneMs = 0;
 unsigned long lastSubmitMs = 0;
+unsigned long submittedCaptureMs = 0;   // start of wantedId, even while the next JPEG is arriving
+bool samplePending = false;
 unsigned long frameCount   = 0;      // frames requested since boot, for the Serial Monitor
 const char* camWantedWhy   = "";     // why camWanted was set
 const char* camWhy         = "";     // why the frame in progress was taken
@@ -139,9 +142,9 @@ bool startCapture(const char* why) {
   liveValid = false;
   while (Serial2.available()) Serial2.read();
   camReader.begin(liveJpg, MAX_JPG);
+  camStartMs = millis();
   Serial2.write('C');
   camCapturing = true;
-  camStartMs = millis();
   camWhy = why;
   frameCount++;
   return true;
@@ -162,6 +165,13 @@ void finishCapture(const char* error) {
   liveLen = camReader.length();
   liveValid = true;
   if (vision::online.load()) {
+    logVision();  // consume any reply before replacing wantedId
+    if (samplePending) {
+      bool expired = millis() - lastSubmitMs >= VISION_VERDICT_WAIT_MS;
+      latency::report(vision::wantedId, expired ? "timeout" : "superseded", false);
+    }
+    submittedCaptureMs = camStartMs;
+    samplePending = true;
     vision::submit(liveLen);  // the MQTT task publishes liveJpg, then frees it
     lastSubmitMs = millis();
     VLOG("[VISION] Frame #%lu (%s): %u B from camera in %lu ms -> uploading as %s\n",
@@ -243,15 +253,21 @@ void logVision() {
 
   float secs = (millis() - lastSubmitMs) / 1000.0f;
   String id = jsonText(v, "frame_id");
+  if (samplePending) {
+    samplePending = false;
+    bool received = status != "upload_unconfirmed";
+    const char *outcome = received ? (status == "ok" ? "ok" : "error") : "upload_unconfirmed";
+    latency::report(id, outcome, received, vision::verdictReceivedMs - submittedCaptureMs);
+  }
   if (status == "ok") {
     float y = jsonNumber(v, "water_y");
     float pNone = jsonNumber(v, "p_no_visible_water") * 100.0f;
     int h = 0, fs = v.indexOf("\"frame_size\":[");
     if (fs >= 0) h = v.substring(v.indexOf(',', fs) + 1).toInt();
     if (isnan(y))
-      VLOG("[VISION] Verdict %s: no visible water (%.0f%% sure), %.1f s after upload\n", id.c_str(), pNone, secs);
+      VLOG("[VISION] Verdict %s: no visible water (%.0f%% sure), %.1f s after submission\n", id.c_str(), pNone, secs);
     else
-      VLOG("[VISION] Verdict %s: waterline at row %.0f of %d px from the top (no-water chance %.1f%%), %.1f s after upload\n",
+      VLOG("[VISION] Verdict %s: waterline at row %.0f of %d px from the top (no-water chance %.1f%%), %.1f s after submission\n",
            id.c_str(), y, h, pNone, secs);
   } else if (status == "upload_unconfirmed") {
     VLOG("[VISION] Verdict %s: AWS did not confirm the upload, so no answer is coming.\n", id.c_str());
@@ -488,6 +504,7 @@ void setup() {
   server.on("/", handleRoot);
   vision::logging.store(VISION_LOG);
   vision::begin(liveJpg);
+  latency::begin();
   Serial.printf("[VISION] Auto upload: a frame every %lu s with no bottle, back to back while filling. "
                 "Press V to hide or show these lines, A to upload a frame now.\n",
                 (unsigned long)(VISION_IDLE_INTERVAL_MS / 1000));
@@ -699,6 +716,9 @@ void loop() {
       sessionWaterML = 0.0;
       Serial.println("[FLOW] Reset water mL to 0.");
     }
+    else if (key == 'l' || key == 'L') {
+      latency::printLatest();
+    }
     else if (key == 'v' || key == 'V') {
       bool on = !vision::logging.load();
       vision::logging.store(on);
@@ -719,6 +739,7 @@ void loop() {
       Serial.println(" T   : Tare Scale");
       Serial.println(" X   : Reset mL Counter");
       Serial.println(" A   : Capture + upload a frame now");
+      Serial.println(" L   : Show latest capture-to-verdict latency");
       Serial.println(" V   : Vision upload logs on/off");
       Serial.println("====================\n");
     }
