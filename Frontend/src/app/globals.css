@@ -108,6 +108,20 @@ h1 { font-size:22px;letter-spacing:-.035em;margin:0;color:#152d4e;line-height:1.
 .chart-bar { fill:#4c83df;transition:fill .16s,opacity .16s;outline:none;cursor:pointer; }
 .chart-bar:hover,.chart-bar.active { fill:#1f63c8; }
 .chart-bar:focus-visible { stroke:#173d70;stroke-width:2; }
+.chart-bar-hit { fill:transparent;stroke:transparent;cursor:pointer;outline:none; }
+.chart-bar-hit:focus-visible { outline:none; }
+.sessions-chart .chart-bar { fill:#24a579; }
+.sessions-chart .chart-bar:hover,.sessions-chart .chart-bar.active { fill:#17825d; }
+.sessions-chart .chart-line { stroke:#1d9a70; }
+.sessions-chart .chart-point { stroke:#1d9a70; }
+.sessions-chart .chart-point.active { fill:#1d9a70; }
+.sessions-chart .mini-line { background:#1d9a70; }
+.charts-grid { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px; }
+.chart-panel { padding:14px 16px;border:1px solid #edf1f6;border-radius:10px;background:#fbfcfe;min-width:0; }
+.chart-panel-head { display:flex;align-items:baseline;justify-content:space-between;gap:8px; }
+.chart-panel-title { font-size:13px;font-weight:700;color:#213957; }
+.chart-panel-meta { font-size:11px;color:#8491a4; }
+@media(max-width:900px) { .charts-grid{grid-template-columns:1fr;} }
 .chart-hour-grid { stroke:#edf1f6;stroke-width:1; }
 .chart-tooltip { position:absolute;z-index:3;display:grid;gap:4px;min-width:130px;max-width:220px;padding:8px 10px;border:1px solid #e4eaf2;border-radius:7px;background:#fff;box-shadow:0 5px 18px #18345d18;transform:translate(-50%,-100%) translateY(-8px);pointer-events:none; }
 .chart-tooltip span { color:#8592a4;font-size:9px;white-space:nowrap; }
@@ -578,6 +592,25 @@ tbody tr:last-child td { border-bottom:0; }
 .route-loading p { margin:0;font-size:9px;letter-spacing:.02em; }
 .auth-checking .auth-brand-mark { animation:loading-spin 1.1s linear infinite; }
 .loading-spinner { color:#3679dd;animation:loading-spin .9s linear infinite; }
+/* Use the requested square visual language throughout the interface; keep brand marks rounded. */
+* { border-radius:0 !important; }
+.brand-mark,.auth-brand-mark { border-radius:10px !important; }
+.app-shell .metrics-grid { grid-template-columns:repeat(4,minmax(0,1fr)); }
+.app-shell .station-card { border-left:4px solid #3478dd;background:linear-gradient(110deg,#f2f7ff 0,#fff 48%); }
+.app-shell .station-card:nth-child(4n + 2) { border-left-color:#36a783;background:linear-gradient(110deg,#f0faf6 0,#fff 48%); }
+.app-shell .station-card:nth-child(4n + 3) { border-left-color:#e5a13b;background:linear-gradient(110deg,#fff8ed 0,#fff 48%); }
+.app-shell .station-card:nth-child(4n + 4) { border-left-color:#7a6bd1;background:linear-gradient(110deg,#f6f4ff 0,#fff 48%); }
+.dashboard-stations tbody tr:nth-child(odd) { background:#f4f7fc; }
+.dashboard-stations tbody tr:nth-child(even) { background:#fff; }
+.dashboard-stations tbody tr:hover { background:#eaf2ff; }
+.station-identity { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0;margin:4px 0 18px;border:1px solid #e5ebf2;background:#fff; }
+.station-identity strong { display:grid;gap:6px;min-width:0;padding:13px 16px;color:#263e5d;font-size:12px;overflow-wrap:anywhere; }
+.station-identity strong + strong { border-left:1px solid #e5ebf2; }
+.station-identity span { color:#8b99aa;font-size:10px;font-weight:500; }
+.app-shell .station-list { grid-template-columns:repeat(3,minmax(0,1fr)); }
+@media(max-width:1180px) { .app-shell .station-list { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:760px) { .app-shell .metrics-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } .station-identity { grid-template-columns:1fr; } .station-identity strong + strong { border-left:0;border-top:1px solid #e5ebf2; } }
+@media(max-width:520px) { .app-shell .station-list { grid-template-columns:1fr; } }
 @keyframes dialog-pop { from {opacity:0;transform:translateY(8px) scale(.985)} to {opacity:1;transform:translateY(0) scale(1)} }
 @keyframes loading-spin { to {transform:rotate(360deg)} }
 @keyframes loading-breathe { 50% {transform:scale(1.08);box-shadow:0 0 0 7px #3679dd12} }

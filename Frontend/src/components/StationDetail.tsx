@@ -7,11 +7,22 @@ import { PageHeading } from "@/components/AppShell";
 import { AlertManager } from "@/components/AlertManager";
 import { DataChart } from "@/components/DataChart";
 import { asObject, formatDate, formatDateWithSeconds, formatNumber, pick, type JsonObject } from "@/lib/data";
+import {
+  aggregateHourlyFillSessions,
+  buildDailyChartRows,
+  fetchStationFillSessions,
+  getPeriodDateRange,
+  type ChartPeriod,
+} from "@/lib/charts";
 import { authenticatedFetch } from "@/lib/auth";
 
-const tabs = [["dashboard", "Dashboard"], ["sensors", "Sensor status"], ["tank", "Tank management"], ["analysis", "Water analysis"], ["settings", "Station settings"], ["alerts", "Alerts"]] as const;
-const tabEndpoint: Record<string, string> = { dashboard: "dashboard", analysis: "analytics" };
-const REFILLS_PAGE_SIZE = 20;
+const tabs = [
+  ["sensors", "Sensor status"],
+  ["analysis", "Water analysis"],
+  ["settings", "Station settings"],
+  ["alerts", "Alerts"],
+] as const;
+const tabEndpoint: Record<string, string> = { analysis: "analytics" };
 const FILL_SESSIONS_PAGE_SIZE = 10;
 
 async function readApiJson(url: string) {
@@ -21,8 +32,8 @@ async function readApiJson(url: string) {
 }
 
 export function StationDetail({ id, initialView }: { id: string; initialView: string }) {
-  const [view, setView] = useState(initialView);
-  const [period, setPeriod] = useState("Today");
+  const [view, setView] = useState(initialView === "dashboard" || initialView === "tank" ? "analysis" : initialView);
+  const [period, setPeriod] = useState<ChartPeriod>("Today");
   const [data, setData] = useState<JsonObject>({});
   const [station, setStation] = useState<JsonObject>({});
   const [error, setError] = useState("");
@@ -33,12 +44,12 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
   const [message, setMessage] = useState("");
   const [sensorUpdatedAt, setSensorUpdatedAt] = useState("");
   const [sensorUpdateError, setSensorUpdateError] = useState("");
-  const [refillOffset, setRefillOffset] = useState(0);
   const [fillSessionsOffset, setFillSessionsOffset] = useState(0);
   const [fillSessionPages, setFillSessionPages] = useState<Record<number, number>>({});
   const [fillSessionsLastPage, setFillSessionsLastPage] = useState<number | null>(null);
+  const [chartSessions, setChartSessions] = useState<JsonObject[]>([]);
 
-  const loadSensorData = useCallback(async () => {
+  const loadSensorData = useCallback(async (): Promise<JsonObject> => {
     const encodedId = encodeURIComponent(id);
     const [sensorData, deviceData] = await Promise.all([
       readApiJson(`/api/backend/api/stations/${encodedId}/sensors`),
@@ -63,27 +74,39 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
     try {
       const encodedId = encodeURIComponent(id);
       const endpoint = tabEndpoint[view];
-      const range = periodDate(period);
-      const viewUrl = endpoint
-        ? `/api/backend/api/stations/${encodedId}/${endpoint}${["analysis", "dashboard"].includes(view) ? `?from=${range.from}&to=${range.to}` : ""}`
-        : "";
-      const historyUrl = view === "tank"
-        ? `/api/backend/api/stations/${encodedId}/refills?limit=${REFILLS_PAGE_SIZE}&offset=${refillOffset}`
-        : view === "analysis"
-          ? `/api/backend/api/stations/${encodedId}/fill-sessions?limit=${FILL_SESSIONS_PAGE_SIZE}&offset=${fillSessionsOffset}&from=${range.from}&to=${range.to}`
-          : "";
+      const range = getPeriodDateRange(period);
+      const needsCharts = view === "analysis";
+      const needsHourlySessions = needsCharts && period === "Today";
 
-      const [stationData, section, history] = await Promise.all([
+      const viewUrl = endpoint
+        ? `/api/backend/api/stations/${encodedId}/${endpoint}${view === "analysis" ? `?from=${range.from}&to=${range.to}` : ""}`
+        : "";
+      const historyUrl =
+        view === "analysis"
+            ? `/api/backend/api/stations/${encodedId}/fill-sessions?limit=${FILL_SESSIONS_PAGE_SIZE}&offset=${fillSessionsOffset}&from=${range.from}&to=${range.to}`
+            : "";
+
+      const [stationData, section, history, hourlySessions] = await Promise.all([
         readApiJson(`/api/backend/api/stations/${encodedId}`),
-        view === "sensors" ? loadSensorData() : viewUrl ? readApiJson(viewUrl) : Promise.resolve({}),
+        view === "sensors" ? loadSensorData() : viewUrl ? readApiJson(viewUrl) : Promise.resolve({} as JsonObject),
         historyUrl ? readApiJson(historyUrl) : Promise.resolve(null),
+        needsHourlySessions ? fetchStationFillSessions(id, range.from, range.to) : Promise.resolve([] as JsonObject[]),
       ]);
+
+      const fallbackDailySessions =
+        needsCharts && period !== "Today" && !Array.isArray(asObject(section).daily)
+          ? await fetchStationFillSessions(id, range.from, range.to)
+          : [];
+
       setStation(asObject(stationData.station ?? stationData));
-      setData(history ? { ...section, [view === "tank" ? "refills" : "fill_sessions"]: history.refills ?? history.fill_sessions ?? [] } : section);
-      if (view === "analysis" && history && Array.isArray(history.fill_sessions)) {
+      setData(history ? { ...section, fill_sessions: history.fill_sessions ?? [] } : section);
+      setChartSessions(needsHourlySessions ? hourlySessions : fallbackDailySessions);
+
+      const historySessions = history && Array.isArray(history.fill_sessions) ? history.fill_sessions : null;
+      if (view === "analysis" && historySessions) {
         const pageNumber = fillSessionsOffset / FILL_SESSIONS_PAGE_SIZE + 1;
-        setFillSessionPages(current => ({ ...current, [pageNumber]: history.fill_sessions.length }));
-        if (history.fill_sessions.length < FILL_SESSIONS_PAGE_SIZE) setFillSessionsLastPage(pageNumber);
+        setFillSessionPages(current => ({ ...current, [pageNumber]: historySessions.length }));
+        if (historySessions.length < FILL_SESSIONS_PAGE_SIZE) setFillSessionsLastPage(pageNumber);
       }
       if (view === "sensors") {
         setSensorUpdatedAt(new Date().toISOString());
@@ -97,9 +120,11 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
     } finally {
       setLoading(false);
     }
-  }, [id, view, period, loadSensorData, refillOffset, fillSessionsOffset]);
+  }, [id, view, period, loadSensorData, fillSessionsOffset]);
 
-  useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
 
   useEffect(() => {
     if (view !== "sensors") return;
@@ -121,14 +146,20 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
         inFlight = false;
       }
     }, 5000);
-    return () => { active = false; window.clearInterval(timer); };
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
   }, [id, view, loadSensorData]);
 
   function changeView(key: string) {
-    if (key === "tank") setRefillOffset(0);
-    if (key === "analysis") { setFillSessionsOffset(0); setFillSessionPages({}); setFillSessionsLastPage(null); }
+    if (key === "analysis") {
+      setFillSessionsOffset(0);
+      setFillSessionPages({});
+      setFillSessionsLastPage(null);
+    }
     setView(key);
-    window.history.pushState(null, "", key === "dashboard" ? `/station/${id}` : `/station/${id}?view=${key}`);
+    window.history.pushState(null, "", `/station/${id}?view=${key}`);
   }
 
   async function saveSettings() {
@@ -150,65 +181,191 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
     }
   }
 
-  const stationName = String(pick(station, "name", "station_name") ?? name ?? `Station ${id}`);
-  return <main className="content">
-    <div className="detail-breadcrumb"><Link href="/station">Station management</Link><ChevronRight size={12}/><span>{stationName}</span></div>
-    <PageHeading title={stationName} actions={<button className="btn" onClick={() => void refresh()}><RefreshCw size={13}/> Refresh</button>}/>
-    <div className="tabs">{tabs.map(([key, label]) => <button key={key} className={`tab ${view === key ? "active" : ""}`} onClick={() => changeView(key)}>{label}</button>)}</div>
-    {error && <div className="panel" role="alert" style={{ marginBottom: 16, color: "#a23b38" }}>{error}</div>}
-    {loading && <div className="panel empty-state">Loading station data…</div>}
+  const stationName = String(pick(station, "name", "station_name") ?? (name || `Station ${id}`));
+  const range = getPeriodDateRange(period);
+  const dailyRows = Array.isArray(data.daily) ? data.daily.map(asObject) : [];
+  const chartGranularity = period === "Today" ? "hour" : "day";
+  const chartRows =
+    period === "Today"
+      ? aggregateHourlyFillSessions(chartSessions)
+      : buildDailyChartRows(dailyRows, range.from, range.to, chartSessions);
+  const volumeKey = period === "Today" ? "volume_ml" : "recorded_volume_ml";
+  const sessionKey = period === "Today" ? "session_count" : "completed_cycle_count";
 
-    {!loading && view === "dashboard" && <section className="panel">
-      <div className="panel-title-row"><div className="panel-title">Station dashboard</div><PeriodSelect value={period} onChange={setPeriod}/></div>
-      <DataChart rows={Array.isArray(data.daily) ? data.daily.map(asObject) : []} label="Station water usage" granularity={period === "Today" ? "hour" : "day"}/>
-      {Object.keys(asObject(data.station)).length > 0 && <DataFields value={asObject(data.station)}/>}
-      {Object.keys(asObject(data.current_state)).length > 0 && <DataFields value={asObject(data.current_state)}/>}
-      {Object.keys(asObject(data.usage)).length > 0 && <DataFields value={asObject(data.usage)}/>}
-    </section>}
-
-    {!loading && view === "sensors" && <section className="panel">
-      <div className="panel-title-row"><div className="panel-title">Sensor status</div><span className={`device-sync-pill ${sensorUpdateError ? "error" : ""}`}><span/>{sensorUpdateError ? "Update delayed" : "Live"}</span></div>
-      {sensorUpdateError && <div className="device-sync-error" role="status">{sensorUpdateError}</div>}
-      <SensorStatus data={data} updatedAt={sensorUpdatedAt}/>
-    </section>}
-
-    {!loading && view === "tank" && <section className="panel"><div className="panel-title-row"><div className="panel-title">Tank management</div><Droplet size={17}/></div>{Array.isArray(data.refills) && data.refills.length > 0 ? <DataFields value={{ refills: data.refills }} /> : refillOffset === 0 ? <div className="empty-state">No refill history</div> : <div className="empty-state">No more refill history</div>}{Array.isArray(data.refills) && <div className="history-pagination"><span>{data.refills.length ? `Showing ${refillOffset + 1}–${refillOffset + data.refills.length}` : "No records on this page"}</span><div><button className="btn" disabled={refillOffset === 0} onClick={() => setRefillOffset(Math.max(0, refillOffset - REFILLS_PAGE_SIZE))}>Previous</button><button className="btn" disabled={data.refills.length < REFILLS_PAGE_SIZE} onClick={() => setRefillOffset(refillOffset + REFILLS_PAGE_SIZE)}>Next</button></div></div>}</section>}
-
-    {!loading && view === "analysis" && <section className="panel">
-      <div className="panel-title-row"><div className="panel-title">Water analysis</div><PeriodSelect value={period} onChange={value => { setPeriod(value); setFillSessionsOffset(0); setFillSessionPages({}); setFillSessionsLastPage(null); }}/></div>
-      <DataChart rows={Array.isArray(data.daily) ? data.daily.map(asObject) : []} label="Water usage" granularity={period === "Today" ? "hour" : "day"}/>
-      {Object.keys(asObject(data.usage)).length > 0 && <DataFields value={asObject(data.usage)}/>}
-      {Array.isArray(data.fill_sessions) && data.fill_sessions.length > 0 ? <DataFields value={{ fill_sessions: data.fill_sessions }}/> : <div className="empty-state">No fill sessions for this period.</div>}
-      {Array.isArray(data.fill_sessions) && <FillSessionPagination
-        offset={fillSessionsOffset}
-        rows={data.fill_sessions.length}
-        pageSizes={fillSessionPages}
-        lastPage={fillSessionsLastPage}
-        onPage={page => setFillSessionsOffset((page - 1) * FILL_SESSIONS_PAGE_SIZE)}
-      />}
-    </section>}
-
-    {!loading && view === "settings" && <section className="panel">
-      <div className="panel-title">Station settings</div>
-      <div className="settings-form station-settings-form">
-        <div className="field"><label htmlFor="station-name">Station name</label><input id="station-name" value={name} onChange={event => setName(event.target.value)}/></div>
-        <div className="field"><label htmlFor="station-location">Location</label><input id="station-location" value={location} onChange={event => setLocation(event.target.value)}/></div>
-        <button className="btn btn-primary" disabled={saving || !name.trim()} onClick={() => void saveSettings()}><Save size={13}/>{saving ? "Saving…" : "Save settings"}</button>
+  return (
+    <main className="content">
+      <div className="detail-breadcrumb">
+        <Link href="/station">Station management</Link>
+        <ChevronRight size={12} />
+        <span>{stationName}</span>
       </div>
-    </section>}
+      <PageHeading
+        title={stationName}
+        actions={
+          <button className="btn" onClick={() => void refresh()}>
+            <RefreshCw size={13} /> Refresh
+          </button>
+        }
+      />
+      <section className="station-identity" aria-label="Station information">
+        <strong><span>Station ID</span>{id}</strong>
+        <strong><span>Name</span>{stationName}</strong>
+        <strong><span>Location</span>{String(pick(station, "location", "address") ?? location ?? "—") || "—"}</strong>
+      </section>
+      <div className="tabs">
+        {tabs.map(([key, label]) => (
+          <button key={key} className={`tab ${view === key ? "active" : ""}`} onClick={() => changeView(key)}>
+            {label}
+          </button>
+        ))}
+      </div>
+      {error && (
+        <div className="panel" role="alert" style={{ marginBottom: 16, color: "#a23b38" }}>
+          {error}
+        </div>
+      )}
+      {loading && <div className="panel empty-state">Loading station data…</div>}
 
-    {!loading && view === "alerts" && <AlertManager stationId={id}/>}
-    {!loading && message && <div className="table-bottom" role="status">{message}</div>}
-  </main>;
+      {!loading && view === "sensors" && (
+        <section className="panel">
+          <div className="panel-title-row">
+            <div className="panel-title">Sensor status</div>
+            <span className={`device-sync-pill ${sensorUpdateError ? "error" : ""}`}>
+              <span />
+              {sensorUpdateError ? "Update delayed" : "Live"}
+            </span>
+          </div>
+          {sensorUpdateError && (
+            <div className="device-sync-error" role="status">
+              {sensorUpdateError}
+            </div>
+          )}
+          <SensorStatus data={data} updatedAt={sensorUpdatedAt} />
+        </section>
+      )}
+
+      {!loading && view === "analysis" && (
+        <section className="panel">
+          <div className="panel-title-row">
+            <div>
+              <div className="panel-title">Water analysis</div>
+              <div className="panel-caption">
+                {period === "Today" ? "Hourly breakdown (Asia/Bangkok)" : `Daily breakdown · ${period}`}
+              </div>
+            </div>
+            <PeriodSelect
+              value={period}
+              onChange={value => {
+                setPeriod(value);
+                setFillSessionsOffset(0);
+                setFillSessionPages({});
+                setFillSessionsLastPage(null);
+              }}
+            />
+          </div>
+          <div className="charts-grid">
+            <div className="chart-panel">
+              <div className="chart-panel-head">
+                <div className="chart-panel-title">Water volume</div>
+                <span className="chart-panel-meta">{period === "Today" ? "Hourly (mL)" : "Daily (mL)"}</span>
+              </div>
+              <DataChart
+                rows={chartRows}
+                valueKey={volumeKey}
+                label={period === "Today" ? "Hourly water volume" : "Daily water volume"}
+                granularity={chartGranularity}
+                variant="volume"
+              />
+            </div>
+            <div className="chart-panel">
+              <div className="chart-panel-head">
+                <div className="chart-panel-title">Fill sessions</div>
+                <span className="chart-panel-meta">{period === "Today" ? "Hourly count" : "Daily count"}</span>
+              </div>
+              <DataChart
+                rows={chartRows}
+                valueKey={sessionKey}
+                label={period === "Today" ? "Hourly fill sessions" : "Daily fill sessions"}
+                granularity={chartGranularity}
+                variant="sessions"
+              />
+            </div>
+          </div>
+          {Object.keys(asObject(data.usage)).length > 0 && <DataFields value={asObject(data.usage)} />}
+          {Array.isArray(data.fill_sessions) && data.fill_sessions.length > 0 ? (
+            <DataFields value={{ fill_sessions: data.fill_sessions }} />
+          ) : (
+            <div className="empty-state">No fill sessions for this period.</div>
+          )}
+          {Array.isArray(data.fill_sessions) && (
+            <FillSessionPagination
+              offset={fillSessionsOffset}
+              rows={data.fill_sessions.length}
+              pageSizes={fillSessionPages}
+              lastPage={fillSessionsLastPage}
+              onPage={page => setFillSessionsOffset((page - 1) * FILL_SESSIONS_PAGE_SIZE)}
+            />
+          )}
+        </section>
+      )}
+
+      {!loading && view === "settings" && (
+        <section className="panel">
+          <div className="panel-title">Station settings</div>
+          <div className="settings-form station-settings-form">
+            <div className="field">
+              <label htmlFor="station-name">Station name</label>
+              <input id="station-name" value={name} onChange={event => setName(event.target.value)} />
+            </div>
+            <div className="field">
+              <label htmlFor="station-location">Location</label>
+              <input id="station-location" value={location} onChange={event => setLocation(event.target.value)} />
+            </div>
+            <button className="btn btn-primary" disabled={saving || !name.trim()} onClick={() => void saveSettings()}>
+              <Save size={13} />
+              {saving ? "Saving…" : "Save settings"}
+            </button>
+          </div>
+        </section>
+      )}
+
+      {!loading && view === "alerts" && <AlertManager stationId={id} />}
+      {!loading && message && (
+        <div className="table-bottom" role="status">
+          {message}
+        </div>
+      )}
+    </main>
+  );
 }
 
-function PeriodSelect({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  return <select className="select-small" value={value} onChange={event => onChange(event.target.value)}><option>Today</option><option>Last 7 days</option><option>Last 30 days</option></select>;
+function PeriodSelect({ value, onChange }: { value: ChartPeriod; onChange: (value: ChartPeriod) => void }) {
+  return (
+    <select className="select-small" aria-label="Chart period" value={value} onChange={event => onChange(event.target.value as ChartPeriod)}>
+      <option value="Today">Today</option>
+      <option value="Last 7 days">Last 7 days</option>
+      <option value="Last 30 days">Last 30 days</option>
+    </select>
+  );
 }
 
-function FillSessionPagination({ offset, rows, pageSizes, lastPage, onPage }: { offset: number; rows: number; pageSizes: Record<number, number>; lastPage: number | null; onPage: (page: number) => void }) {
+function FillSessionPagination({
+  offset,
+  rows,
+  pageSizes,
+  lastPage,
+  onPage,
+}: {
+  offset: number;
+  rows: number;
+  pageSizes: Record<number, number>;
+  lastPage: number | null;
+  onPage: (page: number) => void;
+}) {
   const currentPage = Math.floor(offset / FILL_SESSIONS_PAGE_SIZE) + 1;
-  const knownPages = Object.keys(pageSizes).map(Number).filter(page => pageSizes[page] > 0);
+  const knownPages = Object.keys(pageSizes)
+    .map(Number)
+    .filter(page => pageSizes[page] > 0);
   const hasNext = rows === FILL_SESSIONS_PAGE_SIZE;
   const finalPage = lastPage ?? (hasNext ? null : currentPage);
   const pages = new Set(knownPages);
@@ -218,37 +375,67 @@ function FillSessionPagination({ offset, rows, pageSizes, lastPage, onPage }: { 
   }
   const sortedPages = [...pages].filter(page => page > 0 && (finalPage === null || page <= finalPage)).sort((a, b) => a - b);
   const totalLabel = finalPage === null ? `${offset + rows}+` : String((finalPage - 1) * FILL_SESSIONS_PAGE_SIZE + (pageSizes[finalPage] ?? rows));
-  return <nav className="history-pagination" aria-label="Fill sessions pages">
-    <span>{rows ? `${offset + 1}–${offset + rows} of ${totalLabel} items` : `${totalLabel} items`}</span>
-    <div className="pagination-controls">
-      <button className="btn" aria-label="First page" disabled={currentPage === 1} onClick={() => onPage(1)}>First</button>
-      <button className="btn" aria-label="Previous page" disabled={currentPage === 1} onClick={() => onPage(currentPage - 1)}>Previous</button>
-      {sortedPages.map(page => <button key={page} className={`btn page-number ${page === currentPage ? "active" : ""}`} aria-current={page === currentPage ? "page" : undefined} onClick={() => onPage(page)}>{page}</button>)}
-      <button className="btn" aria-label="Next page" disabled={!hasNext} onClick={() => onPage(currentPage + 1)}>Next</button>
-      <button className="btn" aria-label="Last page" disabled={finalPage === null || currentPage === finalPage} onClick={() => onPage(finalPage ?? currentPage)}>Last</button>
-    </div>
-  </nav>;
-}
-
-function periodDate(period: string) {
-  const end = new Date();
-  const days = period === "Last 30 days" ? 29 : period === "Last 7 days" ? 6 : 0;
-  const start = new Date(end);
-  start.setDate(start.getDate() - days);
-  const local = (date: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Bangkok" }).format(date);
-  return { from: local(start), to: local(end) };
+  return (
+    <nav className="history-pagination" aria-label="Fill sessions pages">
+      <span>{rows ? `${offset + 1}–${offset + rows} of ${totalLabel} items` : `${totalLabel} items`}</span>
+      <div className="pagination-controls">
+        <button className="btn" aria-label="First page" disabled={currentPage === 1} onClick={() => onPage(1)}>
+          First
+        </button>
+        <button className="btn" aria-label="Previous page" disabled={currentPage === 1} onClick={() => onPage(currentPage - 1)}>
+          Previous
+        </button>
+        {sortedPages.map(page => (
+          <button
+            key={page}
+            className={`btn page-number ${page === currentPage ? "active" : ""}`}
+            aria-current={page === currentPage ? "page" : undefined}
+            onClick={() => onPage(page)}
+          >
+            {page}
+          </button>
+        ))}
+        <button className="btn" aria-label="Next page" disabled={!hasNext} onClick={() => onPage(currentPage + 1)}>
+          Next
+        </button>
+        <button className="btn" aria-label="Last page" disabled={finalPage === null || currentPage === finalPage} onClick={() => onPage(finalPage ?? currentPage)}>
+          Last
+        </button>
+      </div>
+    </nav>
+  );
 }
 
 function fieldLabel(key: string) {
-  return ({
-    dispenser_id: "Station ID", station_id: "Station ID", operation_status: "Operation status",
-    last_seen_at: "Last seen", refilled_at: "Refilled at", added_volume_ml: "Added volume (mL)",
-    started_at: "Started at", ended_at: "Ended at", volume_ml: "Volume (mL)", volume_source: "Volume source",
-    device_id: "Device ID", is_simulated: "Device type", sample_id: "Sample ID", measured_at: "Measured at",
-    received_at: "Cloud received", completed_cycle_count: "Completed cycles", unknown_volume_cycle_count: "Unknown volume cycles",
-    recorded_volume_ml: "Water recorded (mL)", state: "Station state", valve_open: "Valve",
-    flow_pulse_count: "Cumulative pulse count", humidity_pct: "Relative humidity", temp_c: "Temperature",
-  } as Record<string, string>)[key] ?? key.replaceAll("_", " ");
+  return (
+    (
+      {
+        dispenser_id: "Station ID",
+        station_id: "Station ID",
+        operation_status: "Operation status",
+        last_seen_at: "Last seen",
+        refilled_at: "Refilled at",
+        added_volume_ml: "Added volume (mL)",
+        started_at: "Started at",
+        ended_at: "Ended at",
+        volume_ml: "Volume (mL)",
+        volume_source: "Volume source",
+        device_id: "Device ID",
+        is_simulated: "Device type",
+        sample_id: "Sample ID",
+        measured_at: "Measured at",
+        received_at: "Cloud received",
+        completed_cycle_count: "Completed sessions",
+        unknown_volume_cycle_count: "Unknown volume cycles",
+        recorded_volume_ml: "Water recorded (mL)",
+        state: "Station state",
+        valve_open: "Valve",
+        flow_pulse_count: "Cumulative pulse count",
+        humidity_pct: "Relative humidity",
+        temp_c: "Temperature",
+      } as Record<string, string>
+    )[key] ?? key.replaceAll("_", " ")
+  );
 }
 
 function fieldValue(key: string, value: unknown) {
@@ -265,13 +452,61 @@ function fieldValue(key: string, value: unknown) {
 function DataFields({ value }: { value: JsonObject }) {
   const record = asObject(value.station ?? value);
   const unusedTankFields = new Set(["tank_capacity_ml", "remaining_water_ml", "water_updated_at"]);
-  const entries = Object.entries(record).filter(([key, item]) => !unusedTankFields.has(key) && (item === null || ["string", "number", "boolean"].includes(typeof item)));
+  const entries = Object.entries(record).filter(
+    ([key, item]) => !unusedTankFields.has(key) && (item === null || ["string", "number", "boolean"].includes(typeof item)),
+  );
   const arrays = Object.entries(record).filter(([, item]) => Array.isArray(item) && item.length > 0) as [string, JsonObject[]][];
-  if (!entries.length && !arrays.length) return <div className="empty-state"><Gauge size={20}/><div>—</div></div>;
-  return <>
-    {entries.length > 0 && <div className="device-info-grid" style={{ marginTop: 18 }}>{entries.map(([key, item]) => <div key={key}><span>{fieldLabel(key)}</span><strong>{fieldValue(key, item)}</strong></div>)}</div>}
-    {arrays.map(([key, rows]) => <section className="panel" key={key} style={{ marginTop: 18 }}><div className="panel-title">{fieldLabel(key)}</div>{rows.length > 0 ? <div className="table-wrap"><table><thead><tr>{Object.keys(asObject(rows[0])).map(column => <th key={column}>{fieldLabel(column)}</th>)}</tr></thead><tbody>{rows.slice(0, 20).map((row, index) => <tr key={String(row.fill_id ?? row.refill_id ?? index)}>{Object.keys(asObject(rows[0])).map(column => <td key={column}>{fieldValue(column, row[column])}</td>)}</tr>)}</tbody></table></div> : <div className="empty-state">—</div>}</section>)}
-  </>;
+  if (!entries.length && !arrays.length) {
+    return (
+      <div className="empty-state">
+        <Gauge size={20} />
+        <div>—</div>
+      </div>
+    );
+  }
+  return (
+    <>
+      {entries.length > 0 && (
+        <div className="device-info-grid" style={{ marginTop: 18 }}>
+          {entries.map(([key, item]) => (
+            <div key={key}>
+              <span>{fieldLabel(key)}</span>
+              <strong>{fieldValue(key, item)}</strong>
+            </div>
+          ))}
+        </div>
+      )}
+      {arrays.map(([key, rows]) => (
+        <section className="panel" key={key} style={{ marginTop: 18 }}>
+          <div className="panel-title">{fieldLabel(key)}</div>
+          {rows.length > 0 ? (
+            <div className="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    {Object.keys(asObject(rows[0])).map(column => (
+                      <th key={column}>{fieldLabel(column)}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {rows.slice(0, 20).map((row, index) => (
+                    <tr key={String(row.fill_id ?? row.refill_id ?? index)}>
+                      {Object.keys(asObject(rows[0])).map(column => (
+                        <td key={column}>{fieldValue(column, row[column])}</td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="empty-state">—</div>
+          )}
+        </section>
+      ))}
+    </>
+  );
 }
 
 function SensorStatus({ data, updatedAt }: { data: JsonObject; updatedAt: string }) {
@@ -287,46 +522,93 @@ function SensorStatus({ data, updatedAt }: { data: JsonObject; updatedAt: string
   const rawState = stationReadings.state;
   const dispenseStatus = rawState === null || rawState === undefined || rawState === "" ? "—" : String(rawState).replaceAll("_", " ");
   const valve = stationReadings.valve_open;
-  const valveStatus = valve === null || valve === undefined ? "—" : typeof valve === "boolean" ? valve ? "Open" : "Closed" : String(valve);
+  const valveStatus = valve === null || valve === undefined ? "—" : typeof valve === "boolean" ? (valve ? "Open" : "Closed") : String(valve);
   const sample = asObject(data.session_sample);
   const readings = asObject(asObject(sample.raw_payload).readings);
   const bottleCount = readings.mass_raw;
-  return <>
-    <section className="sensor-status-overview">
-      <article className={`sensor-overview-card dispense-status-card ${state === "DISPENSING" ? "dispensing" : ""}`}>
-        <span>Station state</span><strong>{dispenseStatus}</strong>
-        {state === "DISPENSING" && <div className="water-flow-indicator" role="status"><span className="water-flow-track"><i/><i/><i/></span><span>Water flowing</span></div>}
-      </article>
-      <article className={`sensor-overview-card valve-status-card ${valve === true ? "valve-open" : valve === false ? "valve-closed" : ""}`}>
-        <span>Valve</span><strong>{valveStatus}</strong><span className="valve-indicator" aria-hidden="true"/>
-      </article>
-    </section>
-    {uniqueSensors.length > 0 ? <div className="sensor-status-list">{uniqueSensors.map((sensor, index) => {
-      const channel = String(sensor.channel_key ?? "");
-      const device = devices.find(item => String(item.device_id) === String(sensor.device_id));
-      const latest = asObject(asObject(device?.readings)[channel]);
-      const rawStatus = sensor.status;
-      const status = rawStatus === null || rawStatus === undefined || rawStatus === "" ? "—" : String(rawStatus);
-      const normalized = status.toLowerCase();
-      const statusClass = normalized === "online" || normalized === "active" ? "status-online" : normalized === "offline" || normalized === "error" ? "status-offline" : "";
-      const seen = sensor.last_seen_at ?? latest.received_at;
-      const reading = latest.value;
-      const suffix = channel === "temp_c" ? " °C" : channel === "humidity_pct" ? " %" : channel === "flow_pulse_count" ? " pulses" : "";
-      return <article className="device-row sensor-status-row" key={`${sensor.device_id}-${channel}-${index}`}>
-        <span className="device-row-icon"><Activity size={15}/></span>
-        <div className="device-row-main"><strong>{String(sensor.name ?? "—")}</strong></div>
-        <div className="device-row-meta"><span>Status</span><strong><span className={`status-pill ${statusClass}`}>{status}</span></strong></div>
-        <div className="device-row-meta"><span>Latest reading</span><strong>{reading === null || reading === undefined ? "—" : `${String(reading)}${suffix}`}</strong></div>
-        <div className="device-row-meta"><span>Latest sample</span><strong>{String(latest.sample_id ?? "—")}</strong></div>
-        <div className="device-row-meta"><span>Last seen</span><strong>{seen ? formatDateWithSeconds(seen) : "—"}</strong></div>
-      </article>;
-    })}</div> : <div className="empty-state"><Activity size={18}/><div>—</div></div>}
-    <section className="session-count-panel">
-      <Droplet size={20}/>
-      <div className="session-count-copy"><strong>Water bottles in this session</strong></div>
-      <div className="session-count-value"><strong>{bottleCount === null || bottleCount === undefined ? "—" : formatNumber(bottleCount)}</strong><span>bottles</span></div>
-    </section>
-    <div className="device-list-updated">{updatedAt ? formatDateWithSeconds(updatedAt) : "—"}</div>
-  </>;
+  return (
+    <>
+      <section className="sensor-status-overview">
+        <article className={`sensor-overview-card dispense-status-card ${state === "DISPENSING" ? "dispensing" : ""}`}>
+          <span>Station state</span>
+          <strong>{dispenseStatus}</strong>
+          {state === "DISPENSING" && (
+            <div className="water-flow-indicator" role="status">
+              <span className="water-flow-track">
+                <i />
+                <i />
+                <i />
+              </span>
+              <span>Water flowing</span>
+            </div>
+          )}
+        </article>
+        <article className={`sensor-overview-card valve-status-card ${valve === true ? "valve-open" : valve === false ? "valve-closed" : ""}`}>
+          <span>Valve</span>
+          <strong>{valveStatus}</strong>
+          <span className="valve-indicator" aria-hidden="true" />
+        </article>
+      </section>
+      {uniqueSensors.length > 0 ? (
+        <div className="sensor-status-list">
+          {uniqueSensors.map((sensor, index) => {
+            const channel = String(sensor.channel_key ?? "");
+            const device = devices.find(item => String(item.device_id) === String(sensor.device_id));
+            const latest = asObject(asObject(device?.readings)[channel]);
+            const rawStatus = sensor.status;
+            const status = rawStatus === null || rawStatus === undefined || rawStatus === "" ? "—" : String(rawStatus);
+            const normalized = status.toLowerCase();
+            const statusClass = normalized === "online" || normalized === "active" ? "status-online" : normalized === "offline" || normalized === "error" ? "status-offline" : "";
+            const seen = sensor.last_seen_at ?? latest.received_at;
+            const reading = latest.value;
+            const suffix = channel === "temp_c" ? " °C" : channel === "humidity_pct" ? " %" : channel === "flow_pulse_count" ? " pulses" : "";
+            return (
+              <article className="device-row sensor-status-row" key={`${sensor.device_id}-${channel}-${index}`}>
+                <span className="device-row-icon">
+                  <Activity size={15} />
+                </span>
+                <div className="device-row-main">
+                  <strong>{String(sensor.name ?? "—")}</strong>
+                </div>
+                <div className="device-row-meta">
+                  <span>Status</span>
+                  <strong>
+                    <span className={`status-pill ${statusClass}`}>{status}</span>
+                  </strong>
+                </div>
+                <div className="device-row-meta">
+                  <span>Latest reading</span>
+                  <strong>{reading === null || reading === undefined ? "—" : `${String(reading)}${suffix}`}</strong>
+                </div>
+                <div className="device-row-meta">
+                  <span>Latest sample</span>
+                  <strong>{String(latest.sample_id ?? "—")}</strong>
+                </div>
+                <div className="device-row-meta">
+                  <span>Last seen</span>
+                  <strong>{seen ? formatDateWithSeconds(seen) : "—"}</strong>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="empty-state">
+          <Activity size={18} />
+          <div>—</div>
+        </div>
+      )}
+      <section className="session-count-panel">
+        <Droplet size={20} />
+        <div className="session-count-copy">
+          <strong>Water bottles in this session</strong>
+        </div>
+        <div className="session-count-value">
+          <strong>{bottleCount === null || bottleCount === undefined ? "—" : formatNumber(bottleCount)}</strong>
+          <span>bottles</span>
+        </div>
+      </section>
+      <div className="device-list-updated">{updatedAt ? formatDateWithSeconds(updatedAt) : "—"}</div>
+    </>
+  );
 }
-
