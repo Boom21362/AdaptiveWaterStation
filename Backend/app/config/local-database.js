@@ -6,7 +6,8 @@ const {PGlite} = require('@electric-sql/pglite');
 async function createLocalDatabase() {
   const db = new PGlite();
   try {
-    for (const name of ['schema.sql', '003-admin-auth.sql', '005-sensor-event-history.sql']) {
+    for (const name of ['schema.sql', '003-admin-auth.sql', '005-sensor-event-history.sql',
+      '006-sensor-channel.sql', '007-bottle-mail.sql', '008-retire-tank.sql']) {
       const migration = await fs.readFile(path.join(__dirname, '../../database', name), 'utf8');
       // PGlite uses a disposable database and does not interpret psql directives.
       const sql = migration
