@@ -3,13 +3,42 @@
 const columns = `
   d.dispenser_id AS station_id,
   d.name,d.location,d.tank_capacity_ml,
-  s.operation_status,s.remaining_water_ml,
-  s.water_updated_at,s.last_seen_at,
+  operation.operation_status,
+  NULL::numeric(12,2) AS remaining_water_ml,
+  NULL::timestamptz AS water_updated_at,
+  activity.last_seen_at,
   spill.spill_detected,
   spill.spill_measured_at,
   spill.spill_received_at,
   spill.spill_device_id,
   spill.spill_sample_id
+`;
+
+const activityJoin = `
+  LEFT JOIN LATERAL (
+    SELECT t.received_at AS last_seen_at
+    FROM public.telemetry_sample t
+    JOIN public.device td USING(device_id)
+    WHERE coalesce(t.dispenser_id,td.dispenser_id)=d.dispenser_id
+    ORDER BY t.received_at DESC,t.sample_id DESC
+    LIMIT 1
+  ) activity ON true
+`;
+
+const operationJoin = `
+  LEFT JOIN LATERAL (
+    SELECT CASE WHEN state IN ('STANDBY','DISPENSING') THEN state END AS operation_status
+    FROM (
+      SELECT t.raw_payload #>> '{readings,state}' AS state
+      FROM public.telemetry_sample t
+      JOIN public.device td USING(device_id)
+      WHERE coalesce(t.dispenser_id,td.dispenser_id)=d.dispenser_id
+        AND t.received_at BETWEEN now() - interval '60 seconds' AND now()
+        AND t.raw_payload #>> '{readings,state}' IN ('STANDBY','DISPENSING','ERROR')
+      ORDER BY t.received_at DESC,t.sample_id DESC
+      LIMIT 1
+    ) latest
+  ) operation ON true
 `;
 
 const spillJoin = `
@@ -40,7 +69,8 @@ async function list(pool, adminId, {limit, offset}, afterId) {
   const {rows} = await pool.query(`
     SELECT ${columns}
     FROM public.dispenser d
-    LEFT JOIN public.system_status s USING(dispenser_id)
+    ${activityJoin}
+    ${operationJoin}
     ${spillJoin}
     WHERE EXISTS (
       SELECT 1
@@ -59,7 +89,8 @@ async function find(pool, adminId, id) {
   const {rows} = await pool.query(`
     SELECT ${columns}
     FROM public.dispenser d
-    LEFT JOIN public.system_status s USING(dispenser_id)
+    ${activityJoin}
+    ${operationJoin}
     ${spillJoin}
     WHERE d.dispenser_id=$1
       AND EXISTS (
@@ -101,20 +132,13 @@ async function usage(pool, adminId, id, range) {
 
 async function currentState(pool, adminId) {
   const {rows} = await pool.query(`SELECT count(*) AS station_count,
-    count(*) FILTER(WHERE s.operation_status='DISPENSING') AS dispensing_count,
-    count(*) FILTER(WHERE s.operation_status='STANDBY') AS standby_count,
-    count(*) FILTER(WHERE s.operation_status IS NULL) AS unknown_operation_count
-    FROM dispenser d LEFT JOIN system_status s USING(dispenser_id)
+    count(*) FILTER(WHERE operation.operation_status='DISPENSING') AS dispensing_count,
+    count(*) FILTER(WHERE operation.operation_status='STANDBY') AS standby_count,
+    count(*) FILTER(WHERE operation.operation_status IS NULL) AS unknown_operation_count
+    FROM public.dispenser d
+    ${operationJoin}
     WHERE d.dispenser_id IN (SELECT dispenser_id FROM dashboard_admin_station WHERE admin_id=$1)`, [adminId]);
   return rows[0];
-}
-
-async function refills(pool, adminId, id, range, {limit, offset}) {
-  const {rows} = await pool.query(`SELECT refill_id,dispenser_id AS station_id,refilled_at,added_volume_ml FROM tank_refill
-    WHERE dispenser_id=$1 AND ($2::timestamptz IS NULL OR refilled_at >= $2) AND ($3::timestamptz IS NULL OR refilled_at < $3)
-    AND dispenser_id IN (SELECT dispenser_id FROM dashboard_admin_station WHERE admin_id=$4)
-    ORDER BY refilled_at DESC,refill_id DESC LIMIT $5 OFFSET $6`, [id, range.from, range.to_exclusive, adminId, limit, offset]);
-  return rows;
 }
 
 async function fillSessions(pool, adminId, id, range, {limit, offset}) {
@@ -160,13 +184,13 @@ async function getSensorStatus(pool, adminId, stationId) {
           t.raw_payload -> 'readings' -> reading.key AS value
     FROM telemetry_sample AS t
     JOIN device AS d ON d.device_id = t.device_id
-    CROSS JOIN (VALUES ('state'), ('valve_open')) AS reading(key)
-    WHERE d.dispenser_id = $2
+    CROSS JOIN (VALUES ('state'), ('valve_open'), ('tank_level_pct')) AS reading(key)
+    WHERE COALESCE(t.dispenser_id, d.dispenser_id) = $2
       AND EXISTS (
         SELECT 1
         FROM dashboard_admin_station AS access
         WHERE access.admin_id = $1
-          AND access.dispenser_id = d.dispenser_id
+        AND access.dispenser_id = COALESCE(t.dispenser_id, d.dispenser_id)
       )
       AND (
         (reading.key = 'state'
@@ -175,11 +199,16 @@ async function getSensorStatus(pool, adminId, stationId) {
         OR
         (reading.key = 'valve_open'
           AND jsonb_typeof(t.raw_payload #> '{readings,valve_open}') = 'boolean')
+        OR
+        (reading.key = 'tank_level_pct'
+          AND jsonb_typeof(t.raw_payload #> '{readings,tank_level_pct}') = 'number'
+          AND (t.raw_payload #> '{readings,tank_level_pct}')
+            BETWEEN '0'::jsonb AND '100'::jsonb)
       )
     ORDER BY reading.key, t.received_at DESC, t.sample_id DESC
   `, [adminId, stationId]);
 
-  const stationReadings = {state: null, valve_open: null};
+  const stationReadings = {state: null, valve_open: null, tank_level_pct: null};
   for (const {key, value} of readings) {
     stationReadings[key] = value;
   }
@@ -187,4 +216,4 @@ async function getSensorStatus(pool, adminId, stationId) {
   return {sensors: rows, station_readings: stationReadings};
 }
 
-module.exports = {list, find, update, usage, currentState, refills, fillSessions, getSensorStatus};
+module.exports = {list, find, update, usage, currentState, fillSessions, getSensorStatus};
