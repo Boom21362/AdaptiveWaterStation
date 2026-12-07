@@ -6,6 +6,7 @@
 // receiving verdicts) through serviceCloud(). A frame upload takes ~1 s, so it runs on its own task
 // to keep the pump checks in loop() responsive. `mqttLock` lets only one task use the MQTT client at
 // a time; while an upload holds it, loop() skips cloudLoop() for that pass instead of waiting.
+#include "VerdictParser.h"
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/queue.h>
@@ -29,11 +30,10 @@ static std::atomic<bool> logging{true};     // [VISION] lines on the Serial Moni
 
 static void onMessage(const char *topic, const char *payload, int size) {
   if (strcmp(topic, verdictTopic) || size < 2 || size >= (int)sizeof(Reply::json)) return;
-  char key[64];
-  snprintf(key, sizeof key, "\"frame_id\":\"%s\"", awaiting);
-  if (!awaiting[0] || !strstr(payload, key)) return;
   Reply r{};
-  memcpy(r.json, payload, size);
+  memcpy(r.json, payload, size);  // MQTT payload is length-delimited, not necessarily NUL-terminated
+  VerdictInfo info{};
+  if (!awaiting[0] || !parseVerdict(r.json, info) || strcmp(info.frameId, awaiting)) return;
   xQueueOverwrite(replies, &r);
 }
 
@@ -103,8 +103,8 @@ static void submit(size_t length) {
 static const String &currentVerdict() {
   Reply reply;
   if (replies && xQueueReceive(replies, &reply, 0) == pdTRUE && wantedId.length()) {
-    const String id = "\"frame_id\":\"" + wantedId + "\"";
-    if (strstr(reply.json, id.c_str())) {
+    VerdictInfo info{};
+    if (parseVerdict(reply.json, info) && wantedId == info.frameId) {
       verdict = reply.json;
       verdictSeq++;
     }

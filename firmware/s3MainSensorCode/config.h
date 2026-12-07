@@ -50,8 +50,13 @@ const float CAL_FACTOR_GRAMS           = 420.0;  // Load cell calibration factor
 #define VISION_LOG 1                     // 1 = print [VISION] lines on the Serial Monitor (toggle with 'V')
 #endif
 #ifndef VISION_AUTO_STOP
-#define VISION_AUTO_STOP 1               // 1 = a cloud "stop" verdict turns the pump off (toggle with 'G')
+#define VISION_AUTO_STOP 1               // 1 = require fresh cloud permission to fill; 0 = legacy sensor-only mode
 #endif
+#ifndef VISION_CONTROL_TIMEOUT_MS
+#define VISION_CONTROL_TIMEOUT_MS 15000UL  // arrival/capture to verdict deadline, including UART + cloud
+#endif
+static_assert(VISION_CONTROL_TIMEOUT_MS > 0 && VISION_CONTROL_TIMEOUT_MS < 0x80000000UL,
+              "Vision control timeout must be positive and below half the millis range");
 const unsigned long CAM_MARKER_TIMEOUT_MS = 4000;   // camera must start its reply within this
 const unsigned long CAM_FRAME_TIMEOUT_MS  = 12000;  // whole frame; 65 KB takes ~5.6 s at 115200 baud
 
