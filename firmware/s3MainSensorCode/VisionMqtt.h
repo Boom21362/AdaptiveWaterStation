@@ -21,6 +21,8 @@ static SemaphoreHandle_t mqttLock;
 static TaskHandle_t task;
 static uint8_t *buffer;
 static size_t queuedLength;
+static uint32_t uploadSequence;  // assigned by loop(); stable until freeBuffer is returned
+static std::atomic<uint32_t> successfulUpload{0};  // publish completed successfully; not an AI verdict
 static char uploadId[32];
 static char awaiting[32];  // frame whose verdict we keep; guarded by mqttLock
 static String wantedId, verdict = "{\"status\":\"waiting_for_frame\"}";
@@ -49,6 +51,7 @@ static void network(void *) {
     snprintf(topic, sizeof topic, "water/AWS01/frames/%s", uploadId);
     unsigned long started = millis();
     bool sent = awsIotPublishBytes(topic, buffer, queuedLength);
+    if (sent) successfulUpload.store(uploadSequence);
     xSemaphoreGive(mqttLock);
     if (logging.load()) {
       if (sent)
@@ -92,7 +95,9 @@ static bool acquire() { return task && xSemaphoreTake(freeBuffer, 0) == pdTRUE; 
 static void release() { xSemaphoreGive(freeBuffer); }
 
 // Caller holds the live buffer until submit transfers it to the publisher.
-static void submit(size_t length) {
+// Returns the sequence to match against successfulUpload in loop().
+static uint32_t submit(size_t length) {
+  if (++uploadSequence == 0) ++uploadSequence;  // zero means no upload
   snprintf(uploadId, sizeof uploadId, "%08lx%08lx%08lx", (unsigned long)esp_random(),
            (unsigned long)esp_random(), (unsigned long)esp_random());
   wantedId = uploadId;
@@ -100,6 +105,7 @@ static void submit(size_t length) {
   verdict = "{\"frame_id\":\"" + wantedId + "\",\"status\":\"pending\"}";
   verdictSeq++;
   xTaskNotifyGive(task);
+  return uploadSequence;
 }
 
 static const String &currentVerdict() {

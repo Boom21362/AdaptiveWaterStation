@@ -9,6 +9,7 @@
 #include "VisionMqtt.h"
 #include "LatencySamples.h"
 #include "CamFrameReader.h"
+#include "FillUploadGate.h"
 
 DHT dht(DHTPIN, DHTTYPE);
 WebServer server(80);
@@ -24,6 +25,7 @@ bool rawInZone                 = false;
 bool obstaclePresent           = false;
 bool pumpRunning               = false;
 bool bottleFullLatch           = false;
+FillUploadGate fillUploadGate;
 unsigned long bottleCount      = 0;
 unsigned long pumpStartMs      = 0;
 unsigned long lastUltrasonicMs = 0;
@@ -54,6 +56,7 @@ bool cameraHealthy       = false;
 // check (which turns the pump off when the bottle is removed) keeps running during the transfer.
 CamFrameReader camReader;
 bool camCapturing          = false;  // a frame is arriving on Serial2; nothing else may use Serial2
+uint32_t camFillGeneration = 0;       // bottle waiting for this capture, or zero for idle
 bool camWanted             = false;  // capture as soon as possible (bottle arrival, /analyze)
 bool liveValid             = false;  // liveJpg holds a complete frame
 unsigned long camStartMs   = 0;
@@ -76,6 +79,7 @@ void IRAM_ATTR handleFlowInterrupt() {
 }
 
 void setPump(bool turnOn) {
+  if (!turnOn) fillUploadGate.cancel();
   pumpRunning = turnOn;
   if (RELAY_ACTIVE_LOW) {
     digitalWrite(RELAY_PIN, turnOn ? LOW : HIGH);
@@ -176,6 +180,7 @@ bool startCapture(const char* why) {
   while (Serial2.available()) Serial2.read();
   camReader.begin(liveJpg, MAX_JPG);
   camStartMs = millis();
+  camFillGeneration = fillUploadGate.captureGeneration();
   Serial2.write('C');
   camCapturing = true;
   camWhy = why;
@@ -205,7 +210,8 @@ void finishCapture(const char* error) {
     }
     submittedCaptureMs = camStartMs;
     samplePending = true;
-    vision::submit(liveLen);  // the MQTT task publishes liveJpg, then frees it
+    uint32_t upload = vision::submit(liveLen);  // publisher reports success after MQTT completes
+    fillUploadGate.submitted(camFillGeneration, upload);
     lastSubmitMs = millis();
     VLOG("[VISION] Frame #%lu (%s): %u B from camera in %lu ms -> uploading as %s\n",
          frameCount, camWhy, (unsigned)liveLen, tookMs, vision::wantedId.c_str());
@@ -349,7 +355,8 @@ void requestFrame(const char* why) {
 // =========================================================================
 void handleRoot() {
   String statusText    = trayWet ? "<span style='color:#dc3545;'>TRAY WET (Wipe to Reset)</span>"
-                       : (obstaclePresent ? (bottleFullLatch ? "BOTTLE FULL (Locked)" : "BOTTLE PRESENT (Filling)") : "CLEAR (Standby)");
+                       : (obstaclePresent ? (bottleFullLatch ? "BOTTLE FULL (Locked)" :
+                          (pumpRunning ? "BOTTLE PRESENT (Filling)" : "BOTTLE PRESENT (Waiting for capture/upload)")) : "CLEAR (Standby)");
   String pumpText      = pumpRunning ? "<span style='color:#00ff88;'>RUNNING</span>" : "<span style='color:#dc3545;'>OFF</span>";
   String camStatusText = cameraHealthy ? "<span style='color:#28a745;'>ONLINE</span>" : "<span style='color:#dc3545;'>OFFLINE</span>";
   String awsStatusText = vision::online.load() ? "<span style='color:#28a745;'>CONNECTED</span>" : "<span style='color:#ffc107;'>BUFFERING (" + String(cloudBuffered()) + ")</span>";
@@ -580,6 +587,7 @@ void loop() {
         // Require 2 clear readings (200ms) to ignore single-frame ultrasonic glitches
         if (clearStreak >= 2) {
           rawInZone = false;
+          fillUploadGate.cancel();
           if (pumpRunning) {
             setPump(false);
             Serial.println("[ULTRASONIC] Bottle removed -> PUMP OFF immediately.");
@@ -604,8 +612,8 @@ void loop() {
       bottleFullLatch = true;
       Serial.println("[RAIN] Tray is WET — pump blocked! Wipe tray dry first.");
     } else if (!bottleFullLatch) {
-      setPump(true);
-      Serial.println("[PUMP] Started filling.");
+      fillUploadGate.begin();
+      Serial.println("[PUMP] Waiting for a fresh bottle photo and successful upload before filling.");
     }
 
     requestFrame("bottle arrived");  // photograph the new bottle right away
@@ -618,6 +626,14 @@ void loop() {
     } else {
       Serial.println("[ULTRASONIC] Bottle Removed -> PUMP OFF (Latch held until tray is wiped dry).");
     }
+  }
+
+  // Upload completion is reported by the network task. Check current sensors in loop(),
+  // never drive the relay from that task or authorize a fill with an older bottle's photo.
+  if (fillUploadGate.startIfUploaded(vision::successfulUpload.load(),
+                                    obstaclePresent && rawInZone && !trayWet && !bottleFullLatch)) {
+    setPump(true);
+    Serial.println("[PUMP] Bottle photo uploaded successfully -> started filling.");
   }
 
   // 3. Optional Safety Cutoff (disabled when ENABLE_SAFETY_CUTOFF is false)
