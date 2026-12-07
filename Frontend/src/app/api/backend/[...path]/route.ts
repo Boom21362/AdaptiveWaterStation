@@ -4,6 +4,7 @@ const API_BASE = "https://api.embed-project.thiraphatpp.com";
 const SESSION_COOKIE = "aws_admin_session";
 const AUTH_LOGIN_PATH = "api/auth/login";
 const AUTH_LOGOUT_PATH = "api/auth/logout";
+const lastLoggedSensorPayload = new Map<string, string>();
 
 async function proxy(request: NextRequest, context: { params: Promise<{ path: string[] }> }) {
   const { path } = await context.params;
@@ -28,6 +29,19 @@ async function proxy(request: NextRequest, context: { params: Promise<{ path: st
       cache: "no-store",
     });
     let responseBody = await response.text();
+    const isSensorStatusRequest = request.method === "GET" && path[0] === "api" && path[1] === "stations" && path[3] === "sensors";
+    if (process.env.NODE_ENV !== "production" && isSensorStatusRequest) {
+      const stationId = path[2] ?? "unknown";
+      if (lastLoggedSensorPayload.get(stationId) !== responseBody) {
+        lastLoggedSensorPayload.set(stationId, responseBody);
+        console.info(`[sensor-status] station ${stationId} · HTTP ${response.status}`);
+        try {
+          console.info(JSON.stringify(JSON.parse(responseBody), null, 2));
+        } catch {
+          console.info(responseBody);
+        }
+      }
+    }
     let loginToken = "";
     let expiresIn = 3600;
 
