@@ -1,0 +1,26 @@
+name: Firmware host tests
+on:
+  pull_request:
+    paths:
+      - 'firmware/**'
+      - '.github/workflows/firmware-host-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'firmware/**'
+      - '.github/workflows/firmware-host-tests.yml'
+permissions:
+  contents: read
+jobs:
+  station-control:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile and run parser, fill control, and camera tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for test in verdict_parser fill_guard cam_frame_reader; do
+            g++ -std=c++17 -Wall -Wextra -Werror "firmware/s3MainSensorCode/test/${test}_test.cpp" -o "$RUNNER_TEMP/$test"
+            "$RUNNER_TEMP/$test"
+          done

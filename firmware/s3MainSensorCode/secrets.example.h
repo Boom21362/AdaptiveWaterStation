@@ -32,3 +32,6 @@ static const char AWS_CERT_PRIVATE[] PROGMEM = R"KEY(
 paste the private key here
 -----END RSA PRIVATE KEY-----
 )KEY";
+
+// Optional local latency collector (use the laptop LAN address).
+// #define LATENCY_API_URL "http://192.168.1.42:3000/samples"
