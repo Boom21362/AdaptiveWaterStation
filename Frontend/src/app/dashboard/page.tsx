@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
 import { Activity, ChevronRight, CircleAlert, Droplet, MapPin, RotateCcw } from "lucide-react";
 import { AppShell, PageHeading } from "@/components/AppShell";
-import { asObject, formatNumber, isTelemetryActive, pick, type JsonObject } from "@/lib/data";
+import { asObject, formatNumber, isStationDisplayedActive, pick, type JsonObject } from "@/lib/data";
 import {
   aggregateHourlyFillSessions,
   buildDailyChartRows,
@@ -239,7 +239,7 @@ export default function DashboardPage() {
                   const id = String(pick(station, "id", "station_id", "dispenser_id") ?? "");
                   const name = String(pick(station, "name", "station_name") ?? (id || "Unnamed station"));
                   const location = String(pick(station, "location", "address") ?? "Location not provided");
-                  const active = isTelemetryActive(station.last_seen_at, now);
+                  const active = isStationDisplayedActive(id, station.last_seen_at, now);
                   return (
                     <article className="dashboard-station-card" key={id || index}>
                       <span className="dashboard-station-icon"><Droplet size={19} /></span>
