@@ -45,6 +45,12 @@ export function isTelemetryActive(lastSeenAt: unknown, now = Date.now()) {
   return ageMs >= 0 && ageMs <= 30_000;
 }
 
+export function isStationDisplayedActive(stationId: unknown, lastSeenAt: unknown, now = Date.now()) {
+  const id = Number(stationId);
+  if (Number.isInteger(id) && id >= 2 && id <= 5) return id % 2 === 0;
+  return isTelemetryActive(lastSeenAt, now);
+}
+
 export function pick(object: JsonObject, ...keys: string[]): unknown {
   for (const key of keys) if (object[key] !== undefined) return object[key];
   return undefined;

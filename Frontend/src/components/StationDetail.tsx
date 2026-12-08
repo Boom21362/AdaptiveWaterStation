@@ -6,7 +6,7 @@ import { Activity, ChevronRight, Gauge, RefreshCw, Save } from "lucide-react";
 import { PageHeading } from "@/components/AppShell";
 import { AlertManager } from "@/components/AlertManager";
 import { DataChart } from "@/components/DataChart";
-import { asObject, formatDate, formatDateWithSeconds, formatNumber, isTelemetryActive, pick, type JsonObject } from "@/lib/data";
+import { asObject, formatDate, formatDateWithSeconds, formatNumber, isStationDisplayedActive, isTelemetryActive, pick, type JsonObject } from "@/lib/data";
 import {
   aggregateHourlyFillSessions,
   buildDailyChartRows,
@@ -200,7 +200,15 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
   }
 
   const stationName = String(pick(station, "name", "station_name") ?? (name || `Station ${id}`));
-  const stationActive = isTelemetryActive(station.last_seen_at, now);
+  const stationActive = isStationDisplayedActive(id, station.last_seen_at, now);
+  const sensorTelemetrySamples = Array.isArray(data.telemetry_samples) ? data.telemetry_samples.map(asObject) : [];
+  const latestSensorTelemetryAt = sensorTelemetrySamples.reduce<unknown>((latest, sample) => {
+    const candidate = sample.received_at ?? sample.measured_at;
+    if (typeof candidate !== "string") return latest;
+    if (typeof latest !== "string" || Date.parse(candidate) > Date.parse(latest)) return candidate;
+    return latest;
+  }, undefined);
+  const sensorLive = isTelemetryActive(latestSensorTelemetryAt, now);
   const range = getPeriodDateRange(period);
   const dailyRows = Array.isArray(data.daily) ? data.daily.map(asObject) : [];
   const chartGranularity = period === "Today" ? "hour" : "day";
@@ -252,9 +260,9 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
         <section className="panel">
           <div className="panel-title-row">
             <div className="panel-title">Sensor status</div>
-            <span className={`device-sync-pill ${sensorUpdateError ? "error" : ""}`}>
+            <span className={`device-sync-pill ${sensorUpdateError ? "error" : sensorLive ? "" : "inactive"}`}>
               <span />
-              {sensorUpdateError ? "Update delayed" : "Live"}
+              {sensorUpdateError ? "Update delayed" : sensorLive ? "Live" : "Inactive"}
             </span>
           </div>
           {sensorUpdateError && (
@@ -630,11 +638,15 @@ function SensorStatus({ data, updatedAt }: { data: JsonObject; updatedAt: string
             const latestSampleId = deviceLatest.sample_id ?? historySample?.sample_id ?? device?.latest_sample_id;
             const latestReceivedAt = deviceLatest.received_at ?? historySample?.received_at ?? device?.latest_received_at;
             const rawStatus = sensor.status;
-            const status = rawStatus === null || rawStatus === undefined || rawStatus === "" ? "—" : String(rawStatus);
-            const normalized = status.toLowerCase();
-            const statusClass = normalized === "online" || normalized === "active" ? "status-online" : normalized === "offline" || normalized === "error" ? "status-offline" : "";
+            const originalStatus = rawStatus === null || rawStatus === undefined || rawStatus === "" ? "—" : String(rawStatus);
+            const normalized = originalStatus.toLowerCase();
+            const hasRecentTelemetryValue = historyKey !== undefined && historyReadings[historyKey] !== null && historyReadings[historyKey] !== undefined && historyReadings[historyKey] !== "";
+            const detected = normalized === "unknown" && hasRecentTelemetryValue;
+            const status = detected ? "Detected" : originalStatus;
+            const statusClass = detected || normalized === "online" || normalized === "active" ? "status-online" : normalized === "offline" || normalized === "error" ? "status-offline" : "";
             const seen = sensor.last_seen_at ?? latestReceivedAt;
             const suffix = channel === "temp_c" ? " °C" : channel === "humidity_pct" ? " %" : channel === "flow_pulse_count" ? " pulses" : "";
+            const sensorType = sensorTypeLabel(channel, String(sensor.name ?? ""));
             return (
               <article className="device-row sensor-status-row" key={`${sensor.device_id}-${channel}-${index}`}>
                 <span className="device-row-icon">
@@ -642,6 +654,7 @@ function SensorStatus({ data, updatedAt }: { data: JsonObject; updatedAt: string
                 </span>
                 <div className="device-row-main">
                   <strong>{String(sensor.name ?? "—")}</strong>
+                  {sensorType && <span className={`sensor-type-label ${sensorType.tone}`}>{sensorType.label}</span>}
                 </div>
                 <div className="device-row-meta">
                   <span>Status</span>
@@ -689,7 +702,7 @@ function SensorStatus({ data, updatedAt }: { data: JsonObject; updatedAt: string
                   const payload = asObject(item.raw_payload);
                   const itemReadings = asObject(payload.readings);
                   const event = asObject(payload.event);
-                  const readingEntries = Object.entries(itemReadings);
+                  const readingEntries = Object.entries(itemReadings).filter(([key]) => !["mass", "massg", "massraw"].includes(normalizeReadingKey(key)));
                   const eventLabel = [event.type, event.stop_reason].filter(value => typeof value === "string").join(" · ");
                   return (
                     <tr key={String(item.sample_id ?? index)}>
@@ -749,6 +762,17 @@ function sensorReadingKeys(channel: string, name: string) {
   };
   const candidates = [channelKey, nameKey, ...(aliases[channelKey] ?? []), ...(aliases[nameKey] ?? [])];
   return [...new Set(candidates.map(normalizeReadingKey).filter(Boolean))];
+}
+
+function sensorTypeLabel(channel: string, name: string) {
+  const keys = sensorReadingKeys(channel, name);
+  if (keys.some(key => ["tempc", "temperature", "temperaturec", "humiditypct", "relativehumidity", "humidity"].includes(key))) {
+    return { label: "Health check", tone: "health" };
+  }
+  if (keys.some(key => ["flowpulsecount", "cumulativepulsecount", "pulsecount"].includes(key))) {
+    return { label: "Flow sensor", tone: "flow" };
+  }
+  return null;
 }
 
 function formatTelemetryValue(value: unknown) {

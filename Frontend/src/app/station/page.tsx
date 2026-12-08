@@ -7,7 +7,7 @@ import { AppShell, PageHeading } from "@/components/AppShell";
 import {
   asObject,
   formatDate,
-  isTelemetryActive,
+  isStationDisplayedActive,
   type JsonObject,
 } from "@/lib/data";
 import { authenticatedFetch } from "@/lib/auth";
@@ -91,7 +91,7 @@ export default function StationManagementPage() {
             );
             const location = String(station.location ?? station.address ?? "Location not provided");
             const seen = station.last_seen_at;
-            const active = isTelemetryActive(seen, now);
+            const active = isStationDisplayedActive(id, seen, now);
             return (
               <article className="panel station-card" key={id || index}>
                 <div className="station-card-head">
