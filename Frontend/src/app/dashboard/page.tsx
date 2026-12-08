@@ -10,6 +10,7 @@ import {
   buildDailyChartRows,
   fetchStationFillSessions,
   getPeriodDateRange,
+  summarizeFillSessions,
   type ChartPeriod,
 } from "@/lib/charts";
 import { DataChart } from "@/components/DataChart";
@@ -20,25 +21,20 @@ type StationResult = { stations?: JsonObject[] };
 export default function DashboardPage() {
   const [period, setPeriod] = useState<ChartPeriod>("Today");
   const [stations, setStations] = useState<JsonObject[]>([]);
-  const [dashboard, setDashboard] = useState<JsonObject>({});
   const [chartSessions, setChartSessions] = useState<JsonObject[]>([]);
+  const [sessionRowsReady, setSessionRowsReady] = useState(false);
   const [activeAlertCount, setActiveAlertCount] = useState<number | null>(null);
   const [now, setNow] = useState(0);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
+    setSessionRowsReady(false);
     try {
       const range = getPeriodDateRange(period);
-      const [stationResponse, dashboardResponse] = await Promise.all([
-        authenticatedFetch("/api/backend/api/stations?limit=100"),
-        authenticatedFetch(`/api/backend/api/dashboard?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}`),
-      ]);
+      const stationResponse = await authenticatedFetch("/api/backend/api/stations?limit=100");
       if (!stationResponse.ok) throw new Error(`Stations API returned ${stationResponse.status}`);
-      if (!dashboardResponse.ok) throw new Error(`Dashboard API returned ${dashboardResponse.status}`);
       const stationData = (await stationResponse.json()) as StationResult;
-      const dashboardData = asObject(await dashboardResponse.json());
-      setDashboard(dashboardData);
       const stationRows = Array.isArray(stationData.stations) ? stationData.stations.map(asObject) : [];
       setStations(stationRows);
 
@@ -71,19 +67,17 @@ export default function DashboardPage() {
         setActiveAlertCount([...latestFaultByKey.values()].filter(type => type === "FAULT").length);
       }
 
-      const shouldFetchSessions = period === "Today" || !Array.isArray(dashboardData.daily);
-      if (shouldFetchSessions) {
-        const sessionPages = await Promise.all(
-          stationRows.map(async station => {
-            const id = String(pick(station, "id", "station_id", "dispenser_id") ?? "");
-            if (!id) return [];
-            return fetchStationFillSessions(id, range.from, range.to, { ignoreErrors: true });
-          }),
-        );
-        setChartSessions(sessionPages.flat());
-      } else {
-        setChartSessions([]);
-      }
+      const sessionLoads = await Promise.all(stationRows.map(async station => {
+        const id = String(pick(station, "id", "station_id", "dispenser_id") ?? "");
+        if (!id) return { rows: [] as JsonObject[], ok: true };
+        try {
+          return { rows: await fetchStationFillSessions(id, range.from, range.to), ok: true };
+        } catch {
+          return { rows: [] as JsonObject[], ok: false };
+        }
+      }));
+      setChartSessions(sessionLoads.flatMap(result => result.rows));
+      setSessionRowsReady(sessionLoads.every(result => result.ok));
 
       setError("");
     } catch (cause) {
@@ -119,21 +113,20 @@ export default function DashboardPage() {
     return () => { mounted = false; window.clearInterval(timer); };
   }, []);
 
-  const usage = asObject(dashboard.usage);
-  const daily = Array.isArray(dashboard.daily) ? dashboard.daily.map(asObject) : [];
   const range = getPeriodDateRange(period);
+  const sessionTotals = summarizeFillSessions(chartSessions);
   const chartGranularity = period === "Today" ? "hour" : "day";
   const chartRows =
     period === "Today"
-      ? aggregateHourlyFillSessions(chartSessions)
-      : buildDailyChartRows(daily, range.from, range.to, chartSessions);
+      ? aggregateHourlyFillSessions(sessionTotals.completedSessions)
+      : buildDailyChartRows([], range.from, range.to, sessionTotals.completedSessions);
   const volumeKey = period === "Today" ? "volume_ml" : "recorded_volume_ml";
   const sessionKey = period === "Today" ? "session_count" : "completed_cycle_count";
 
   const metrics = [
     { label: "Stations", value: loading ? "…" : String(stations.length), icon: MapPin },
-    { label: "Water recorded", value: usage.recorded_volume_ml === undefined ? "—" : `${formatNumber(usage.recorded_volume_ml, 2)} mL`, icon: Droplet },
-    { label: "Total bottles saved", value: usage.completed_cycle_count === undefined ? "—" : formatNumber(usage.completed_cycle_count), icon: Activity },
+    { label: "Water recorded", value: sessionRowsReady ? `${formatNumber(sessionTotals.recordedVolumeMl, 2)} mL` : loading ? "…" : "—", icon: Droplet },
+    { label: "Total bottles saved", value: sessionRowsReady ? formatNumber(sessionTotals.completedSessionCount) : loading ? "…" : "—", icon: Activity },
     { label: "Active alerts", value: activeAlertCount === null ? (loading ? "…" : "—") : formatNumber(activeAlertCount), icon: CircleAlert },
   ];
 

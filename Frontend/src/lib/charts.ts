@@ -66,6 +66,23 @@ export function aggregateHourlyFillSessions(sessions: JsonObject[], now: Date = 
   }));
 }
 
+export function summarizeFillSessions(sessions: JsonObject[]) {
+  const completedSessions = sessions.filter(session => typeof session.ended_at === "string" && session.ended_at.length > 0);
+  let recordedVolumeMl = 0;
+  let unknownVolumeSessionCount = 0;
+  for (const session of completedSessions) {
+    const volume = asNumber(session.volume_ml);
+    if (volume === null) unknownVolumeSessionCount += 1;
+    else recordedVolumeMl += volume;
+  }
+  return {
+    completedSessions,
+    completedSessionCount: completedSessions.length,
+    unknownVolumeSessionCount,
+    recordedVolumeMl,
+  };
+}
+
 export function buildDailyChartRows(
   dailyRows: JsonObject[],
   from: string,

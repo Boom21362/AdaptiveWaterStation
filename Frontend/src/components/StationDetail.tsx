@@ -12,6 +12,7 @@ import {
   buildDailyChartRows,
   fetchStationFillSessions,
   getPeriodDateRange,
+  summarizeFillSessions,
   type ChartPeriod,
 } from "@/lib/charts";
 import { authenticatedFetch } from "@/lib/auth";
@@ -74,7 +75,6 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
       const endpoint = tabEndpoint[view];
       const range = getPeriodDateRange(period);
       const needsCharts = view === "analysis";
-      const needsHourlySessions = needsCharts && period === "Today";
 
       const viewUrl = endpoint
         ? `/api/backend/api/stations/${encodedId}/${endpoint}${view === "analysis" ? `?from=${range.from}&to=${range.to}` : ""}`
@@ -88,17 +88,12 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
         readApiJson(`/api/backend/api/stations/${encodedId}`),
         view === "sensors" ? loadSensorData() : viewUrl ? readApiJson(viewUrl) : Promise.resolve({} as JsonObject),
         historyUrl ? readApiJson(historyUrl) : Promise.resolve(null),
-        needsHourlySessions ? fetchStationFillSessions(id, range.from, range.to) : Promise.resolve([] as JsonObject[]),
+        needsCharts ? fetchStationFillSessions(id, range.from, range.to) : Promise.resolve([] as JsonObject[]),
       ]);
-
-      const fallbackDailySessions =
-        needsCharts && period !== "Today" && !Array.isArray(asObject(section).daily)
-          ? await fetchStationFillSessions(id, range.from, range.to)
-          : [];
 
       setStation(asObject(stationData.station ?? stationData));
       setData(history ? { ...section, fill_sessions: history.fill_sessions ?? [] } : section);
-      setChartSessions(needsHourlySessions ? hourlySessions : fallbackDailySessions);
+      setChartSessions(needsCharts ? hourlySessions : []);
 
       const historySessions = history && Array.isArray(history.fill_sessions) ? history.fill_sessions : null;
       if (view === "analysis" && historySessions) {
@@ -210,12 +205,18 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
   }, undefined);
   const sensorLive = isTelemetryActive(latestSensorTelemetryAt, now);
   const range = getPeriodDateRange(period);
-  const dailyRows = Array.isArray(data.daily) ? data.daily.map(asObject) : [];
+  const sessionTotals = summarizeFillSessions(chartSessions);
   const chartGranularity = period === "Today" ? "hour" : "day";
   const chartRows =
     period === "Today"
-      ? aggregateHourlyFillSessions(chartSessions)
-      : buildDailyChartRows(dailyRows, range.from, range.to, chartSessions);
+      ? aggregateHourlyFillSessions(sessionTotals.completedSessions)
+      : buildDailyChartRows([], range.from, range.to, sessionTotals.completedSessions);
+  const usageFromFillSessions = {
+    ...asObject(data.usage),
+    completed_cycle_count: sessionTotals.completedSessionCount,
+    unknown_volume_cycle_count: sessionTotals.unknownVolumeSessionCount,
+    recorded_volume_ml: sessionTotals.recordedVolumeMl,
+  };
   const volumeKey = period === "Today" ? "volume_ml" : "recorded_volume_ml";
   const sessionKey = period === "Today" ? "session_count" : "completed_cycle_count";
 
@@ -321,7 +322,7 @@ export function StationDetail({ id, initialView }: { id: string; initialView: st
               />
             </div>
           </div>
-          {Object.keys(asObject(data.usage)).length > 0 && <DataFields value={asObject(data.usage)} />}
+          <DataFields value={usageFromFillSessions} />
           {Array.isArray(data.fill_sessions) && data.fill_sessions.length > 0 ? (
             <DataFields value={{ fill_sessions: data.fill_sessions }} />
           ) : (
